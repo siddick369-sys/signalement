@@ -1,0 +1,36 @@
+# Secrets et variables locales Render (NE JAMAIS COMMITTER)
+.env
+.env.*
+RENDER_ENV_VARIABLES.txt
+
+# Bases SQLite locales et fichiers uploadés de développement
+*.db
+*.sqlite
+*.sqlite3
+backend_api/uploads/
+
+# Python / Environnements virtuels / Caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.log
+
+# Flutter / Android Build / APKs volumineux
+mobile_app_flutter/build/
+mobile_app_flutter/.dart_tool/
+mobile_app_flutter/.flutter-plugins
+mobile_app_flutter/.flutter-plugins-dependencies
+*.apk
+*.aab
+*.ipa
+
+# Certificats et clés privées locales
+*.key
+*.pem
+.signalement_tls/
+mobile_app_flutter/assets/certs/
+mobile_app_flutter/android/app/src/main/res/raw/
+
+# Archives locales
+*.zip

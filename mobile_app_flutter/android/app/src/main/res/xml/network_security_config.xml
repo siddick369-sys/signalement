@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- RSI 1 : Refus strict du trafic HTTP en clair, confiance uniquement sur les CA système et notre CA locale -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/local_ca" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

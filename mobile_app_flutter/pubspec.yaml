@@ -1,0 +1,40 @@
+name: signalement_urbain
+description: Application de Signalement Urbain — RSI 2 (B4 Authentification)
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # HTTP
+  http: ^1.1.0
+  # SQLite local
+  sqflite: ^2.3.0
+  path: ^1.8.3
+  # Carte OpenStreetMap
+  flutter_map: ^6.0.0
+  latlong2: ^0.9.0
+  # Provider (état global)
+  provider: ^6.1.0
+  # Localisation GPS
+  geolocator: ^11.0.0
+  # Icônes SVG
+  flutter_svg: ^2.0.9
+  # Icônes
+  cupertino_icons: ^1.0.6
+  # Stockage sécurisé du JWT (RSI 3 — Android Keystore / Keychain)
+  flutter_secure_storage: ^9.2.2
+  image_picker: ^1.2.4
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/certs/local_ca.pem
