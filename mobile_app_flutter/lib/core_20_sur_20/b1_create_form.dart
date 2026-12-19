@@ -13,7 +13,9 @@ import 'package:http/http.dart' as http;
 
 import '../models/signalement.dart';
 import '../providers/signalements_provider.dart';
+import '../theme/app_theme.dart';
 import '../widgets/app_svg_icons.dart';
+import '../widgets/ui_components.dart';
 import '../services/photo_picker/photo_picker.dart';
 import '../microservices_rsi2_client/Nguetche/auth_session_provider.dart';
 import '../microservices_rsi2_client/Kratos/auth_interceptor.dart';
@@ -304,298 +306,334 @@ class _B1CreateFormState extends State<B1CreateForm> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isSuccess = _responseCode == 201 || _responseCode == 200;
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Créer un signalement'),
-        backgroundColor: const Color(0xFF1976D2),
-        foregroundColor: Colors.white,
+        title: const Text('Nouveau signalement'),
       ),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 720),
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(AppSpacing.lg),
             child: Form(
-          key: _formKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Type de signalement
-              DropdownButtonFormField<String>(
-                value: _type,
-                decoration: const InputDecoration(labelText: 'Type de signalement', border: OutlineInputBorder()),
-                items: _types.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
-                onChanged: (v) => setState(() => _type = v!),
-              ),
-              const SizedBox(height: 12),
-
-              // Titre
-              TextFormField(
-                controller: _titreCtrl,
-                decoration: const InputDecoration(labelText: 'Titre *', border: OutlineInputBorder()),
-                validator: (v) => v == null || v.isEmpty ? 'Titre obligatoire' : null,
-              ),
-              const SizedBox(height: 12),
-
-              // Description
-              TextFormField(
-                controller: _descCtrl,
-                maxLines: 3,
-                decoration: const InputDecoration(labelText: 'Description détaillée *', border: OutlineInputBorder()),
-                validator: (v) => v == null || v.isEmpty ? 'Description obligatoire' : null,
-              ),
-              const SizedBox(height: 12),
-
-              // Urgence (A4)
-              DropdownButtonFormField<String>(
-                value: _urgence,
-                decoration: const InputDecoration(labelText: 'Niveau d\'urgence (A4)', border: OutlineInputBorder()),
-                items: _urgences.map((u) => DropdownMenuItem(value: u, child: Text(u.toUpperCase()))).toList(),
-                onChanged: (v) => setState(() => _urgence = v!),
-              ),
-              const SizedBox(height: 14),
-
-              // --- CHAMP PHOTO : MULTI-UPLOAD (GALERIE TÉLÉPHONE & CAMÉRA) ---
-              Card(
-                elevation: 2,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(Icons.add_a_photo_outlined, color: Color(0xFF1976D2), size: 20),
-                          const SizedBox(width: 8),
-                          const Text(
-                            'Photos du signalement (Une ou plusieurs)',
-                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+              key: _formKey,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Section 1 : Informations principales
+                  AppSurfaceCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const SectionHeader(
+                          title: 'Informations du signalement',
+                          subtitle: 'Décrivez clairement le problème constaté.',
+                        ),
+                        const SizedBox(height: AppSpacing.lg),
+                        DropdownButtonFormField<String>(
+                          initialValue: _type,
+                          decoration: const InputDecoration(
+                            labelText: 'Catégorie',
+                            prefixIcon: Icon(Icons.category_outlined),
                           ),
-                          const Spacer(),
-                          if (_selectedPhotos.isNotEmpty)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: Colors.blue[100],
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                '${_selectedPhotos.length} sélectionnée(s)',
-                                style: TextStyle(color: Colors.blue[900], fontSize: 11, fontWeight: FontWeight.bold),
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Prenez une photo en direct ou choisissez des images depuis la galerie / vos fichiers.',
-                        style: TextStyle(color: Colors.grey[700], fontSize: 11),
-                      ),
-                      const SizedBox(height: 12),
-
-                      // Boutons d'action pour le sélecteur
-                      Row(
-                        children: [
-                          Expanded(
-                            child: ElevatedButton.icon(
-                              onPressed: _pickMultipleImages,
-                              icon: const Icon(Icons.photo_library, size: 18),
-                              label: const Text('Galerie / Fichiers'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF1976D2),
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(vertical: 10),
-                              ),
-                            ),
+                          items: _types
+                              .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                              .toList(),
+                          onChanged: (v) => setState(() => _type = v!),
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        TextFormField(
+                          controller: _titreCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Titre *',
+                            hintText: 'Ex. Nid-de-poule avenue principale',
+                            prefixIcon: Icon(Icons.title_rounded),
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              onPressed: _takePhotoWithCamera,
-                              icon: const Icon(Icons.camera_alt, size: 18),
-                              label: const Text('Prendre photo'),
-                              style: OutlinedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(vertical: 10),
-                              ),
-                            ),
+                          validator: (v) => v == null || v.isEmpty ? 'Titre obligatoire' : null,
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        TextFormField(
+                          controller: _descCtrl,
+                          maxLines: 3,
+                          decoration: const InputDecoration(
+                            labelText: 'Description détaillée *',
+                            hintText: 'Précisez les repères et l\'ampleur du problème...',
+                            alignLabelWithHint: true,
                           ),
-                        ],
-                      ),
-
-                      // Aperçu des miniatures sélectionnées
-                      if (_selectedPhotos.isNotEmpty) ...[
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          height: 90,
-                          child: ListView.separated(
-                            scrollDirection: Axis.horizontal,
-                            itemCount: _selectedPhotos.length,
-                            separatorBuilder: (_, __) => const SizedBox(width: 8),
-                            itemBuilder: (context, index) {
-                              return Stack(
-                                children: [
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(8),
-                                    child: Image.memory(
-                                      _selectedPhotos[index].bytes,
-                                      width: 90,
-                                      height: 90,
-                                      fit: BoxFit.cover,
-                                    ),
-                                  ),
-                                  // Bouton de suppression de la miniature
-                                  Positioned(
-                                    top: 2,
-                                    right: 2,
-                                    child: GestureDetector(
-                                      onTap: () => _removeSelectedPhoto(index),
-                                      child: Container(
-                                        padding: const EdgeInsets.all(2),
-                                        decoration: const BoxDecoration(
-                                          color: Colors.red,
-                                          shape: BoxShape.circle,
-                                        ),
-                                        child: const Icon(Icons.close, size: 14, color: Colors.white),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              );
-                            },
+                          validator: (v) =>
+                              v == null || v.isEmpty ? 'Description obligatoire' : null,
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        DropdownButtonFormField<String>(
+                          initialValue: _urgence,
+                          decoration: const InputDecoration(
+                            labelText: 'Niveau d\'urgence',
+                            prefixIcon: Icon(Icons.priority_high_rounded),
                           ),
+                          items: _urgences
+                              .map((u) => DropdownMenuItem(value: u, child: Text(u.toUpperCase())))
+                              .toList(),
+                          onChanged: (v) => setState(() => _urgence = v!),
                         ),
                       ],
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.md),
 
-                      const SizedBox(height: 8),
-                      // Option alternative : saisie d'une URL manuelle
-                      InkWell(
-                        onTap: () => setState(() => _showManualUrl = !_showManualUrl),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
+                  // Section 2 : Photos
+                  AppSurfaceCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SectionHeader(
+                          title: 'Photos',
+                          subtitle: 'Ajoutez une ou plusieurs photos pour appuyer le signalement.',
+                          trailing: _selectedPhotos.isNotEmpty
+                              ? StatusPill(
+                                  label: '${_selectedPhotos.length} sélectionnée(s)',
+                                  color: theme.colorScheme.primary,
+                                )
+                              : null,
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        Row(
                           children: [
-                            Icon(
-                              _showManualUrl ? Icons.arrow_drop_up : Icons.arrow_drop_down,
-                              size: 18,
-                              color: Colors.grey[600],
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                onPressed: _pickMultipleImages,
+                                icon: const Icon(Icons.photo_library_outlined, size: 18),
+                                label: const Text('Galerie'),
+                              ),
                             ),
-                            Text(
-                              _showManualUrl ? 'Masquer URL manuelle' : 'Ou ajouter une URL d\'image directe...',
-                              style: TextStyle(color: Colors.grey[700], fontSize: 11, fontStyle: FontStyle.italic),
+                            const SizedBox(width: AppSpacing.sm),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _takePhotoWithCamera,
+                                icon: const Icon(Icons.camera_alt_outlined, size: 18),
+                                label: const Text('Caméra'),
+                              ),
                             ),
                           ],
                         ),
-                      ),
-                      if (_showManualUrl) ...[
-                        const SizedBox(height: 8),
-                        TextFormField(
-                          controller: _manualUrlCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'URL Photo distante (https://...)',
-                            isDense: true,
-                            border: OutlineInputBorder(),
+                        if (_selectedPhotos.isNotEmpty) ...[
+                          const SizedBox(height: AppSpacing.md),
+                          SizedBox(
+                            height: 92,
+                            child: ListView.separated(
+                              scrollDirection: Axis.horizontal,
+                              itemCount: _selectedPhotos.length,
+                              separatorBuilder: (_, __) => const SizedBox(width: 8),
+                              itemBuilder: (context, index) {
+                                return Stack(
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(AppRadius.md),
+                                      child: Image.memory(
+                                        _selectedPhotos[index].bytes,
+                                        width: 92,
+                                        height: 92,
+                                        fit: BoxFit.cover,
+                                      ),
+                                    ),
+                                    Positioned(
+                                      top: 4,
+                                      right: 4,
+                                      child: GestureDetector(
+                                        onTap: () => _removeSelectedPhoto(index),
+                                        child: Container(
+                                          padding: const EdgeInsets.all(3),
+                                          decoration: const BoxDecoration(
+                                            color: AppColors.danger,
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: const Icon(Icons.close, size: 13, color: Colors.white),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                );
+                              },
+                            ),
                           ),
+                        ],
+                        const SizedBox(height: AppSpacing.sm),
+                        InkWell(
+                          onTap: () => setState(() => _showManualUrl = !_showManualUrl),
+                          borderRadius: BorderRadius.circular(AppRadius.sm),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  _showManualUrl ? Icons.expand_less : Icons.expand_more,
+                                  size: 18,
+                                  color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  _showManualUrl
+                                      ? 'Masquer le champ URL'
+                                      : 'Ou ajouter une URL d\'image directe',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (_showManualUrl) ...[
+                          const SizedBox(height: AppSpacing.sm),
+                          TextFormField(
+                            controller: _manualUrlCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'URL de l\'image (https://...)',
+                              isDense: true,
+                              prefixIcon: Icon(Icons.link_rounded),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+
+                  // Section 3 : Position GPS
+                  AppSurfaceCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const SectionHeader(
+                          title: 'Localisation GPS',
+                          subtitle: 'Ngaoundéré — position attachée au signalement.',
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(AppSpacing.md),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(AppRadius.md),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.my_location_rounded, color: theme.colorScheme.primary, size: 20),
+                              const SizedBox(width: AppSpacing.sm),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Lat ${_lat.toStringAsFixed(5)}  •  Lng ${_lng.toStringAsFixed(5)}',
+                                      style: const TextStyle(
+                                        fontFamily: 'monospace',
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      _positionStatus,
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        OutlinedButton.icon(
+                          onPressed: _isGettingGps ? null : _requestGpsWithModal,
+                          icon: _isGettingGps
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.gps_fixed_rounded, size: 18),
+                          label: const Text('Actualiser ma position GPS'),
                         ),
                       ],
-                    ],
+                    ),
                   ),
-                ),
-              ),
-              const SizedBox(height: 14),
+                  const SizedBox(height: AppSpacing.lg),
 
-              // Position GPS en temps réel & Modal d'autorisation
-              Card(
-                elevation: 2,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          AppSvgIcons.location(color: const Color(0xFF1976D2), size: 20),
-                          const SizedBox(width: 8),
-                          const Text('Coordonnées Géographiques (Ngaoundéré)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text('Latitude : ${_lat.toStringAsFixed(5)}  |  Longitude : ${_lng.toStringAsFixed(5)}',
-                          style: const TextStyle(fontFamily: 'monospace', fontSize: 12, fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 4),
-                      Text(_positionStatus, style: TextStyle(color: Colors.grey[700], fontSize: 11)),
-                      const SizedBox(height: 10),
-                      OutlinedButton.icon(
-                        onPressed: _isGettingGps ? null : _requestGpsWithModal,
-                        icon: _isGettingGps
-                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                            : AppSvgIcons.gps(color: const Color(0xFF1976D2), size: 16),
-                        label: const Text('Actualiser ma position GPS en temps réel (Modal)'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              if (_result != null)
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: _responseCode == 201 ? Colors.green[50] : Colors.red[50],
-                    border: Border.all(color: _responseCode == 201 ? Colors.green : Colors.red),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Row(
-                    children: [
-                      _responseCode == 201
-                          ? AppSvgIcons.check(color: Colors.green, size: 20)
-                          : AppSvgIcons.warning(color: Colors.red, size: 20),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _result!,
-                          style: TextStyle(
-                            color: _responseCode == 201 ? Colors.green[800] : Colors.red[800],
-                            fontWeight: FontWeight.w600,
-                          ),
+                  if (_result != null) ...[
+                    Container(
+                      padding: const EdgeInsets.all(AppSpacing.md),
+                      decoration: BoxDecoration(
+                        color: (isSuccess ? AppColors.success : AppColors.danger)
+                            .withValues(alpha: 0.1),
+                        border: Border.all(
+                          color: (isSuccess ? AppColors.success : AppColors.danger)
+                              .withValues(alpha: 0.4),
                         ),
+                        borderRadius: BorderRadius.circular(AppRadius.md),
                       ),
-                    ],
-                  ),
-                ),
-
-              const SizedBox(height: 16),
-              SizedBox(
-                height: 48,
-                child: _isSubmitting || _isUploadingImages
-                    ? Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                      child: Row(
                         children: [
-                          const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
-                          const SizedBox(width: 12),
-                          Text(
-                            _isUploadingImages ? 'Téléversement des photos en cours...' : 'Enregistrement du signalement...',
-                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          Icon(
+                            isSuccess ? Icons.check_circle_outline_rounded : Icons.error_outline_rounded,
+                            color: isSuccess ? AppColors.success : AppColors.danger,
+                            size: 20,
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                          Expanded(
+                            child: Text(
+                              _result!,
+                              style: TextStyle(
+                                color: isSuccess ? AppColors.success : AppColors.danger,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13,
+                              ),
+                            ),
                           ),
                         ],
-                      )
-                    : ElevatedButton.icon(
-                        onPressed: _submit,
-                        icon: AppSvgIcons.check(color: Colors.white, size: 18),
-                        label: const Text('Enregistrer le signalement', style: TextStyle(fontSize: 15)),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF1976D2),
-                          foregroundColor: Colors.white,
-                        ),
                       ),
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                  ],
+
+                  SizedBox(
+                    height: 50,
+                    child: _isSubmitting || _isUploadingImages
+                        ? Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              ),
+                              const SizedBox(width: 12),
+                              Text(
+                                _isUploadingImages
+                                    ? 'Téléversement des photos en cours...'
+                                    : 'Enregistrement du signalement...',
+                                style: const TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                            ],
+                          )
+                        : ElevatedButton.icon(
+                            onPressed: _submit,
+                            icon: AppSvgIcons.check(color: Colors.white, size: 18),
+                            label: const Text('Enregistrer le signalement', style: TextStyle(fontSize: 15)),
+                          ),
+                  ),
+                  const SizedBox(height: AppSpacing.xl),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),
-    ),
-  ),
-);
+    );
   }
 }

@@ -25,6 +25,7 @@ class AuthSessionProvider extends ChangeNotifier {
   String? _username;
   String? _userId;
   String? _jti;
+  String _role = 'citizen';
   DateTime? _expiresAt;
 
   bool _isRestoring = false;
@@ -37,6 +38,10 @@ class AuthSessionProvider extends ChangeNotifier {
   String? get username => _username;
   String? get userId => _userId;
   String? get jti => _jti;
+  String get role => _role;
+  bool get isAdmin => isAuthenticated && _role == 'admin';
+  bool get isModeratorOrAdmin =>
+      isAuthenticated && (_role == 'admin' || _role == 'moderator');
   DateTime? get expiresAt => _expiresAt;
 
   bool get isRestoring => _isRestoring;
@@ -138,6 +143,7 @@ class AuthSessionProvider extends ChangeNotifier {
         _token = stored.token;
         _username = (data['username'] as String?) ?? stored.username;
         _userId = data['user_id']?.toString() ?? stored.userId;
+        _role = (data['role']?.toString() ?? 'citizen').toLowerCase();
         _jti = stored.jti;
         _expiresAt = stored.expiresAt;
         _serverUnreachable = false;
@@ -165,7 +171,31 @@ class AuthSessionProvider extends ChangeNotifier {
     _username = null;
     _userId = null;
     _jti = null;
+    _role = 'citizen';
     _expiresAt = null;
+  }
+
+  /// Rafraîchit le rôle autoritatif depuis GET /auth/me après connexion.
+  Future<void> refreshRole() async {
+    if (_token == null || _token!.isEmpty) return;
+    try {
+      final response = await _clientFactory()
+          .get(
+            Uri.parse('${ApiConfig.baseUrl}/auth/me'),
+            headers: {
+              'Authorization': 'Bearer $_token',
+              'Accept': 'application/json',
+            },
+          )
+          .timeout(const Duration(seconds: 10));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        _role = (data['role']?.toString() ?? 'citizen').toLowerCase();
+        notifyListeners();
+      }
+    } catch (_) {
+      // Conserve le rôle local 'citizen' par défaut en cas d'erreur réseau
+    }
   }
 
   /// Révoque côté serveur (si joignable), supprime du stockage sécurisé et purge la RAM.

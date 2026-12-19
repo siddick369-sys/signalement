@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/connectivity_service.dart';
+import '../theme/app_theme.dart';
 
 Future<bool> showConnectivityInfoDialog(
   BuildContext context, {
@@ -63,7 +64,7 @@ class _ConnectivityInfoDialogState extends State<_ConnectivityInfoDialog> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Connexion rétablie — chargement des données en cours.'),
-          backgroundColor: Color(0xFF2E7D32),
+          backgroundColor: AppColors.success,
           duration: Duration(seconds: 3),
         ),
       );
@@ -73,13 +74,14 @@ class _ConnectivityInfoDialogState extends State<_ConnectivityInfoDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final isWaking =
         _current.status == BackendConnectivityStatus.serverWakingUp;
     final isNoNet = _current.status == BackendConnectivityStatus.noInternet;
 
     final Color badgeColor = isWaking
-        ? const Color(0xFFF57C00)
-        : (isNoNet ? const Color(0xFFD32F2F) : const Color(0xFF1976D2));
+        ? AppColors.warning
+        : (isNoNet ? AppColors.danger : AppColors.primary);
     final IconData badgeIcon = isWaking
         ? Icons.cloud_sync_outlined
         : (isNoNet ? Icons.wifi_off_rounded : Icons.cloud_off_rounded);
@@ -88,7 +90,7 @@ class _ConnectivityInfoDialogState extends State<_ConnectivityInfoDialog> {
         : (isNoNet ? 'Connexion Internet absente' : 'Serveur indisponible');
 
     return AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.xl)),
       titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
       contentPadding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
       title: Row(
@@ -101,7 +103,7 @@ class _ConnectivityInfoDialogState extends State<_ConnectivityInfoDialog> {
           const Expanded(
             child: Text(
               'Connexion Internet requise',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
             ),
           ),
         ],
@@ -115,7 +117,7 @@ class _ConnectivityInfoDialogState extends State<_ConnectivityInfoDialog> {
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
               decoration: BoxDecoration(
                 color: badgeColor.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(AppRadius.pill),
                 border: Border.all(color: badgeColor.withValues(alpha: 0.3)),
               ),
               child: Text(
@@ -135,24 +137,31 @@ class _ConnectivityInfoDialogState extends State<_ConnectivityInfoDialog> {
             const SizedBox(height: 10),
             Text(
               _current.message,
-              style: TextStyle(fontSize: 12, color: Colors.grey[700], height: 1.35),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurface.withValues(alpha: 0.68),
+                height: 1.35,
+              ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: const Color(0xFFE0F2F1),
-                borderRadius: BorderRadius.circular(8),
+                color: AppColors.teal.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                border: Border.all(color: AppColors.teal.withValues(alpha: 0.25)),
               ),
-              child: const Row(
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.offline_pin_outlined, size: 18, color: Color(0xFF00695C)),
-                  SizedBox(width: 8),
+                  const Icon(Icons.offline_pin_outlined, size: 18, color: AppColors.teal),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Mode hors ligne (B8) : vos données locales sont conservées et les signalements en attente seront synchronisés automatiquement dès le retour de la connexion.',
-                      style: TextStyle(fontSize: 11.5, color: Color(0xFF004D40), height: 1.35),
+                      'Mode hors ligne : vos données locales sont conservées et les signalements en attente seront synchronisés dès le retour de la connexion.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurface,
+                        height: 1.35,
+                      ),
                     ),
                   ),
                 ],
@@ -169,17 +178,13 @@ class _ConnectivityInfoDialogState extends State<_ConnectivityInfoDialog> {
         ),
         ElevatedButton.icon(
           onPressed: _retrying ? null : _retry,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF1976D2),
-            foregroundColor: Colors.white,
-          ),
           icon: _retrying
               ? const SizedBox(
                   width: 14,
                   height: 14,
                   child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                 )
-              : const Icon(Icons.refresh, size: 18),
+              : const Icon(Icons.refresh_rounded, size: 18),
           label: Text(_retrying ? 'Vérification...' : 'Réessayer'),
         ),
       ],

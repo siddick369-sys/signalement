@@ -25,7 +25,7 @@ class B2SqliteDb {
     final path = join(dbPath, 'signalements.db');
     return openDatabase(
       path,
-      version: 2,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE signalements (
@@ -37,8 +37,10 @@ class B2SqliteDb {
             photos TEXT DEFAULT '[]',
             latitude REAL,
             longitude REAL,
-            statut TEXT DEFAULT 'ouvert',
+            statut TEXT DEFAULT 'RECEIVED',
             date_creation TEXT,
+            updated_at TEXT,
+            rejection_reason TEXT,
             user_id TEXT DEFAULT '',
             urgence TEXT DEFAULT 'faible',
             service_competent TEXT DEFAULT 'Mairie',
@@ -58,6 +60,18 @@ class B2SqliteDb {
             "ALTER TABLE signalements ADD COLUMN photos TEXT DEFAULT '[]'",
             "ALTER TABLE signalements ADD COLUMN user_id TEXT DEFAULT ''",
             "ALTER TABLE signalements ADD COLUMN last_error TEXT",
+          ]) {
+            try {
+              await db.execute(stmt);
+            } catch (_) {
+              // Colonne déjà présente
+            }
+          }
+        }
+        if (oldVersion < 3) {
+          for (final stmt in [
+            "ALTER TABLE signalements ADD COLUMN updated_at TEXT",
+            "ALTER TABLE signalements ADD COLUMN rejection_reason TEXT",
           ]) {
             try {
               await db.execute(stmt);
@@ -151,12 +165,18 @@ class B2SqliteDb {
     return rows.map(_normalizeFromDb).toList();
   }
 
-  static Future<void> markSynced(String id) async {
+  static Future<void> markSynced(String id, {String? serverStatus}) async {
+    final resolvedStatus = (serverStatus != null && serverStatus.isNotEmpty)
+        ? serverStatus
+        : 'RECEIVED';
     if (useMemoryFallback) {
       for (final e in _webFallbackStore) {
         if (e['id'] == id) {
           e['is_synced'] = 1;
           e['last_error'] = null;
+          if (e['statut'] == null || e['statut'] == 'en_attente') {
+            e['statut'] = resolvedStatus;
+          }
         }
       }
       return;
@@ -164,7 +184,11 @@ class B2SqliteDb {
     final db = await database;
     await db.update(
       'signalements',
-      {'is_synced': 1, 'last_error': null},
+      {
+        'is_synced': 1,
+        'last_error': null,
+        'statut': resolvedStatus,
+      },
       where: 'id = ?',
       whereArgs: [id],
     );

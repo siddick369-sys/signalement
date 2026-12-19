@@ -10,8 +10,10 @@ from flask import Flask, Response, request, jsonify
 from flask_cors import CORS
 from urllib.parse import quote, urlparse
 import base64
+import csv
 import datetime
 import importlib
+import io
 import json
 import os
 import secrets
@@ -37,6 +39,14 @@ from config import (
     get_db_connection,
 )
 from db import hash_password, verify_password
+from lifecycle import (
+    PRIVILEGED_ROLES,
+    STATUS_RECEIVED,
+    normalize_status,
+    raw_db_values_for_status,
+    status_label,
+    validate_transition,
+)
 from storage_service import (
     create_signed_media_url,
     delete_media_object,
@@ -53,21 +63,34 @@ app = Flask(__name__)
 app.config["SECRET_KEY"] = FLASK_SECRET_KEY or SECRET_KEY
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES + (2 * 1024 * 1024)
 
-if CORS_ALLOWED_ORIGINS:
-    CORS(
-        app,
-        resources={r"/*": {"origins": CORS_ALLOWED_ORIGINS}},
-        methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "Accept"],
-    )
-else:
-    CORS(
-        app,
-        resources={r"/*": {"origins": "*"}},
-        supports_credentials=False,
-        methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "Accept"],
-    )
+def configure_security(flask_app, is_production: bool, allowed_hosts: list, cors_origins: list):
+    """Applique la politique CORS/Host stricte en production (sans wildcard '*')."""
+    if is_production and not allowed_hosts:
+        raise RuntimeError(
+            "ALLOWED_HOSTS est obligatoire en production (ex: signalement-urbain-api.onrender.com)."
+        )
+    if cors_origins:
+        CORS(
+            flask_app,
+            resources={r"/*": {"origins": cors_origins}},
+            methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type", "Accept"],
+            expose_headers=["X-Export-Truncated", "X-Export-Limit"],
+        )
+    elif not is_production:
+        CORS(
+            flask_app,
+            resources={r"/*": {"origins": "*"}},
+            supports_credentials=False,
+            methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type", "Accept"],
+            expose_headers=["X-Export-Truncated", "X-Export-Limit"],
+        )
+    # En production avec CORS_ALLOWED_ORIGINS vide : aucun en-tête CORS permissif '*' n'est émis
+    # (les clients mobiles natifs Flutter n'utilisent pas CORS ; les navigateurs tiers sont bloqués).
+
+
+configure_security(app, IS_PRODUCTION, ALLOWED_HOSTS, CORS_ALLOWED_ORIGINS)
 
 
 @app.before_request
@@ -116,9 +139,11 @@ def init_db():
                 id TEXT PRIMARY KEY,
                 username TEXT UNIQUE NOT NULL,
                 password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'citizen',
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
+        c.execute("ALTER TABLE public.users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'citizen'")
         c.execute("""
             CREATE TABLE IF NOT EXISTS public.signalements (
                 id TEXT PRIMARY KEY,
@@ -129,8 +154,11 @@ def init_db():
                 photos JSONB NOT NULL DEFAULT '[]'::jsonb,
                 latitude DOUBLE PRECISION NOT NULL,
                 longitude DOUBLE PRECISION NOT NULL,
-                statut TEXT NOT NULL DEFAULT 'ouvert',
+                statut TEXT NOT NULL DEFAULT 'RECEIVED',
                 date_creation TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ,
+                rejection_reason TEXT,
+                resolution_photo_url TEXT,
                 user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
                 urgence TEXT NOT NULL DEFAULT 'faible',
                 service_competent TEXT NOT NULL DEFAULT 'Mairie',
@@ -140,9 +168,28 @@ def init_db():
                 is_synced INTEGER NOT NULL DEFAULT 1
             )
         """)
+        c.execute("ALTER TABLE public.signalements ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ")
+        c.execute("ALTER TABLE public.signalements ADD COLUMN IF NOT EXISTS rejection_reason TEXT")
+        c.execute("ALTER TABLE public.signalements ADD COLUMN IF NOT EXISTS resolution_photo_url TEXT")
         c.execute("CREATE INDEX IF NOT EXISTS idx_signalements_type ON public.signalements(type)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_signalements_date_desc ON public.signalements(date_creation DESC)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_signalements_user_id ON public.signalements(user_id)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_signalements_statut ON public.signalements(statut)")
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS public.signalement_status_history (
+                id TEXT PRIMARY KEY,
+                signalement_id TEXT NOT NULL REFERENCES public.signalements(id) ON DELETE CASCADE,
+                previous_status TEXT,
+                new_status TEXT NOT NULL,
+                comment TEXT,
+                reason TEXT,
+                changed_by TEXT REFERENCES public.users(id) ON DELETE SET NULL,
+                changed_by_role TEXT NOT NULL DEFAULT 'service',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_status_history_sig_date ON public.signalement_status_history(signalement_id, created_at ASC)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_status_history_created_desc ON public.signalement_status_history(created_at DESC)")
         c.execute("""
             CREATE TABLE IF NOT EXISTS public.signalement_reactions (
                 user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
@@ -157,15 +204,35 @@ def init_db():
                 revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS public.audit_logs (
+                id TEXT PRIMARY KEY,
+                actor_id TEXT REFERENCES public.users(id) ON DELETE SET NULL,
+                actor_role TEXT NOT NULL,
+                action TEXT NOT NULL,
+                resource_type TEXT NOT NULL,
+                resource_id TEXT NOT NULL,
+                details JSONB NOT NULL DEFAULT '{}'::jsonb,
+                outcome TEXT NOT NULL DEFAULT 'SUCCESS',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_audit_logs_created_desc ON public.audit_logs(created_at DESC)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_audit_logs_resource ON public.audit_logs(resource_type, resource_id)")
     else:
         c.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 username TEXT UNIQUE NOT NULL,
                 password_hash TEXT NOT NULL,
+                role TEXT DEFAULT 'citizen',
                 created_at TEXT
             )
         """)
+        try:
+            c.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'citizen'")
+        except Exception:
+            pass
         c.execute("""
             CREATE TABLE IF NOT EXISTS signalements (
                 id TEXT PRIMARY KEY,
@@ -176,8 +243,11 @@ def init_db():
                 photos TEXT DEFAULT '[]',
                 latitude REAL,
                 longitude REAL,
-                statut TEXT DEFAULT 'ouvert',
+                statut TEXT DEFAULT 'RECEIVED',
                 date_creation TEXT,
+                updated_at TEXT,
+                rejection_reason TEXT,
+                resolution_photo_url TEXT,
                 user_id TEXT,
                 urgence TEXT DEFAULT 'faible',
                 service_competent TEXT,
@@ -188,10 +258,32 @@ def init_db():
             )
         """)
         c.execute("CREATE INDEX IF NOT EXISTS idx_signalements_type ON signalements(type)")
-        try:
-            c.execute("ALTER TABLE signalements ADD COLUMN photos TEXT DEFAULT '[]'")
-        except Exception:
-            pass
+        c.execute("CREATE INDEX IF NOT EXISTS idx_signalements_statut ON signalements(statut)")
+        for alter_stmt in (
+            "ALTER TABLE signalements ADD COLUMN photos TEXT DEFAULT '[]'",
+            "ALTER TABLE signalements ADD COLUMN updated_at TEXT",
+            "ALTER TABLE signalements ADD COLUMN rejection_reason TEXT",
+            "ALTER TABLE signalements ADD COLUMN resolution_photo_url TEXT",
+        ):
+            try:
+                c.execute(alter_stmt)
+            except Exception:
+                pass
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS signalement_status_history (
+                id TEXT PRIMARY KEY,
+                signalement_id TEXT NOT NULL,
+                previous_status TEXT,
+                new_status TEXT NOT NULL,
+                comment TEXT,
+                reason TEXT,
+                changed_by TEXT,
+                changed_by_role TEXT NOT NULL DEFAULT 'service',
+                created_at TEXT NOT NULL
+            )
+        """)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_status_history_sig_date ON signalement_status_history(signalement_id, created_at ASC)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_status_history_created_desc ON signalement_status_history(created_at DESC)")
         c.execute("""
             CREATE TABLE IF NOT EXISTS signalement_reactions (
                 user_id TEXT,
@@ -206,6 +298,21 @@ def init_db():
                 revoked_at TEXT
             )
         """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id TEXT PRIMARY KEY,
+                actor_id TEXT,
+                actor_role TEXT NOT NULL,
+                action TEXT NOT NULL,
+                resource_type TEXT NOT NULL,
+                resource_id TEXT NOT NULL,
+                details TEXT NOT NULL DEFAULT '{}',
+                outcome TEXT NOT NULL DEFAULT 'SUCCESS',
+                created_at TEXT NOT NULL
+            )
+        """)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_audit_logs_created_desc ON audit_logs(created_at DESC)")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_audit_logs_resource ON audit_logs(resource_type, resource_id)")
 
     # Données de démonstration STRICTEMENT réservées au mode développement local (jamais en production)
     if SEED_DEMO_DATA and not IS_PRODUCTION:
@@ -376,6 +483,15 @@ def _serialize_signalement_row(row: dict) -> dict:
     item = dict(row)
     if isinstance(item.get("date_creation"), datetime.datetime):
         item["date_creation"] = item["date_creation"].isoformat()
+    if isinstance(item.get("updated_at"), datetime.datetime):
+        item["updated_at"] = item["updated_at"].isoformat()
+    if not item.get("updated_at"):
+        item["updated_at"] = item.get("date_creation")
+    canonical_status = normalize_status(item.get("statut"))
+    item["statut"] = canonical_status
+    item["status_label"] = status_label(canonical_status)
+    if item.get("rejection_reason") is None:
+        item["rejection_reason"] = None
     photos_raw = item.get("photos")
     if isinstance(photos_raw, list):
         parsed_list = [str(p) for p in photos_raw]
@@ -391,7 +507,31 @@ def _serialize_signalement_row(row: dict) -> dict:
     item["photos"] = [_rewrite_media_url(p) for p in parsed_list]
     if item.get("photo_url"):
         item["photo_url"] = _rewrite_media_url(item["photo_url"])
+    if item.get("resolution_photo_url"):
+        item["resolution_photo_url"] = _rewrite_media_url(item["resolution_photo_url"])
     return item
+
+
+def _serialize_history_row(row: dict) -> dict:
+    """Sérialisation publique sûre d'un événement d'historique (sans ID utilisateur privé)."""
+    created_at = row.get("created_at")
+    if isinstance(created_at, datetime.datetime):
+        created_at = created_at.isoformat()
+    prev_raw = row.get("previous_status")
+    prev_norm = normalize_status(prev_raw) if prev_raw else None
+    new_norm = normalize_status(row.get("new_status"))
+    return {
+        "id": row.get("id"),
+        "signalement_id": row.get("signalement_id"),
+        "previous_status": prev_norm,
+        "previous_status_label": status_label(prev_norm) if prev_norm else None,
+        "new_status": new_norm,
+        "new_status_label": status_label(new_norm),
+        "comment": row.get("comment"),
+        "reason": row.get("reason"),
+        "changed_by_role": row.get("changed_by_role") or "service",
+        "created_at": created_at,
+    }
 
 
 def _extract_media_filenames(row_dict: dict) -> list:
@@ -568,7 +708,55 @@ def logout():
 @app.route("/auth/me", methods=["GET"])
 @require_auth
 def me():
-    return jsonify({"user_id": request.user_id, "username": request.username}), 200
+    conn = get_db_connection()
+    c = conn.cursor()
+    c.execute("SELECT role FROM users WHERE id=?", (request.user_id,))
+    row = c.fetchone()
+    conn.close()
+    role = (row[0] if row and row[0] else "citizen")
+    return jsonify({
+        "user_id": request.user_id,
+        "username": request.username,
+        "role": role,
+    }), 200
+
+
+def _get_user_role(cursor, user_id: str) -> str:
+    cursor.execute("SELECT role FROM users WHERE id=?", (user_id,))
+    row = cursor.fetchone()
+    if not row:
+        return "citizen"
+    val = row["role"] if isinstance(row, dict) else row[0]
+    return val or "citizen"
+
+
+def _record_audit_log(
+    cursor,
+    actor_id: str,
+    actor_role: str,
+    action: str,
+    resource_type: str,
+    resource_id: str,
+    details: dict,
+    now_iso: str,
+    outcome: str = "SUCCESS",
+) -> None:
+    cursor.execute(
+        """INSERT INTO audit_logs
+           (id, actor_id, actor_role, action, resource_type, resource_id, details, outcome, created_at)
+           VALUES(?,?,?,?,?,?,?,?,?)""",
+        (
+            str(uuid.uuid4()),
+            actor_id,
+            actor_role,
+            action,
+            resource_type,
+            resource_id,
+            json.dumps(details or {}, ensure_ascii=False),
+            outcome,
+            now_iso,
+        ),
+    )
 
 
 # ==================== ROUTES SIGNALEMENTS ====================
@@ -582,22 +770,64 @@ SERVICE_MAP = {
 }
 
 
+SORT_SQL_MAP = {
+    "recent": "date_creation DESC",
+    "oldest": "date_creation ASC",
+    "urgence": "CASE LOWER(urgence) WHEN 'critique' THEN 3 WHEN 'moyen' THEN 2 ELSE 1 END DESC, date_creation DESC",
+    "reactions": "(reactions_jaime + reactions_insister) DESC, date_creation DESC",
+}
+
+
 @app.route("/api/signalements", methods=["GET"])
 def list_signalements():
-    page = max(1, int(request.args.get("page", 1)))
-    per_page = min(100, max(1, int(request.args.get("per_page", 10))))
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        per_page = min(100, max(1, int(request.args.get("per_page", 10))))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Paramètres de pagination invalides"}), 400
     offset = (page - 1) * per_page
     current_uid = get_optional_user_id()
 
+    clauses = []
+    params = []
+
+    if request.args.get("mine") == "1":
+        if not current_uid:
+            return jsonify({"error": "Authentification requise pour filtrer vos signalements"}), 401
+        clauses.append("user_id = ?")
+        params.append(current_uid)
+
+    status_filter = (request.args.get("status") or "").strip()
+    if status_filter:
+        norm = normalize_status(status_filter)
+        raw_vals = raw_db_values_for_status(norm)
+        ph = ",".join(["?"] * len(raw_vals))
+        clauses.append(f"statut IN ({ph})")
+        params.extend(raw_vals)
+
+    type_filter = (request.args.get("type") or "").strip().lower()
+    if type_filter and type_filter != "tous":
+        clauses.append("LOWER(type) = ?")
+        params.append(type_filter)
+
+    urgence_filter = (request.args.get("urgence") or "").strip().lower()
+    if urgence_filter:
+        clauses.append("LOWER(urgence) = ?")
+        params.append(urgence_filter)
+
+    sort_key = (request.args.get("sort") or "recent").strip().lower()
+    order_sql = SORT_SQL_MAP.get(sort_key, SORT_SQL_MAP["recent"])
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
     conn = get_db_connection(row_factory=True)
     c = conn.cursor()
-    c.execute("SELECT COUNT(*) AS cnt FROM signalements")
+    c.execute(f"SELECT COUNT(*) AS cnt FROM signalements {where_sql}", params)
     cnt_row = c.fetchone()
     total = cnt_row["cnt"] if isinstance(cnt_row, dict) else cnt_row[0]
 
     c.execute(
-        "SELECT * FROM signalements ORDER BY date_creation DESC LIMIT ? OFFSET ?",
-        (per_page, offset),
+        f"SELECT * FROM signalements {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?",
+        params + [per_page, offset],
     )
     rows = [dict(r) for r in c.fetchall()]
 
@@ -773,27 +1003,51 @@ def create_signalement():
                 "signalement": existing_dict,
             }), 200
 
-    c.execute(
-        """INSERT INTO signalements
-           (id,type,titre,description,photo_url,photos,latitude,longitude,
-            date_creation,user_id,urgence,service_competent)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (
-            sid,
-            type_sig,
-            titre,
-            description,
-            photo_url,
-            photos_json,
-            lat,
-            lng,
-            now_iso,
-            request.user_id,
-            urgence,
-            service,
-        ),
-    )
-    conn.commit()
+    try:
+        c.execute(
+            """INSERT INTO signalements
+               (id,type,titre,description,photo_url,photos,latitude,longitude,
+                statut,date_creation,updated_at,user_id,urgence,service_competent)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                sid,
+                type_sig,
+                titre,
+                description,
+                photo_url,
+                photos_json,
+                lat,
+                lng,
+                STATUS_RECEIVED,
+                now_iso,
+                now_iso,
+                request.user_id,
+                urgence,
+                service,
+            ),
+        )
+        history_id = str(uuid.uuid4())
+        c.execute(
+            """INSERT INTO signalement_status_history
+               (id, signalement_id, previous_status, new_status, comment, reason, changed_by, changed_by_role, created_at)
+               VALUES(?,?,?,?,?,?,?,?,?)""",
+            (
+                history_id,
+                sid,
+                None,
+                STATUS_RECEIVED,
+                "Signalement reçu et enregistré par le serveur.",
+                None,
+                request.user_id,
+                "citizen",
+                now_iso,
+            ),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        conn.close()
+        return jsonify({"error": "Erreur lors de l'enregistrement du signalement"}), 500
     conn.close()
 
     created_item = {
@@ -806,6 +1060,8 @@ def create_signalement():
         "latitude": lat,
         "longitude": lng,
         "date_creation": now_iso,
+        "updated_at": now_iso,
+        "rejection_reason": None,
         "user_id": request.user_id,
         "urgence": urgence,
         "service_competent": service,
@@ -813,7 +1069,8 @@ def create_signalement():
         "reactions_naime_pas": 0,
         "reactions_insister": 0,
         "user_reaction": None,
-        "statut": "ouvert",
+        "statut": STATUS_RECEIVED,
+        "status_label": status_label(STATUS_RECEIVED),
     }
 
     return jsonify({"id": sid, "message": "Signalement créé", "service_competent": service, "signalement": created_item}), 201
@@ -821,14 +1078,208 @@ def create_signalement():
 
 @app.route("/api/signalements/<sid>", methods=["GET"])
 def get_signalement(sid):
+    current_uid = get_optional_user_id()
     conn = get_db_connection(row_factory=True)
     c = conn.cursor()
     c.execute("SELECT * FROM signalements WHERE id=?", (sid,))
     row = c.fetchone()
-    conn.close()
     if not row:
+        conn.close()
         return jsonify({"error": "Non trouvé"}), 404
-    return jsonify(_serialize_signalement_row(dict(row))), 200
+    item_dict = dict(row)
+    if current_uid:
+        c.execute(
+            "SELECT reaction FROM signalement_reactions WHERE user_id=? AND signalement_id=?",
+            (current_uid, sid),
+        )
+        rr = c.fetchone()
+        item_dict["user_reaction"] = (rr["reaction"] if isinstance(rr, dict) else rr[0]) if rr else None
+    else:
+        item_dict["user_reaction"] = None
+    conn.close()
+    return jsonify(_serialize_signalement_row(item_dict)), 200
+
+
+@app.route("/api/signalements/<sid>/history", methods=["GET"])
+def get_signalement_history(sid):
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        per_page = min(100, max(1, int(request.args.get("per_page", 50))))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Paramètres de pagination invalides"}), 400
+    offset = (page - 1) * per_page
+
+    conn = get_db_connection(row_factory=True)
+    c = conn.cursor()
+    c.execute("SELECT id, statut, rejection_reason, date_creation, updated_at FROM signalements WHERE id=?", (sid,))
+    sig_row = c.fetchone()
+    if not sig_row:
+        conn.close()
+        return jsonify({"error": "Signalement introuvable"}), 404
+
+    sig_dict = dict(sig_row)
+    current_status = normalize_status(sig_dict.get("statut"))
+
+    c.execute("SELECT COUNT(*) AS cnt FROM signalement_status_history WHERE signalement_id=?", (sid,))
+    cnt_row = c.fetchone()
+    total = cnt_row["cnt"] if isinstance(cnt_row, dict) else cnt_row[0]
+
+    c.execute(
+        """SELECT id, signalement_id, previous_status, new_status, comment, reason, changed_by_role, created_at
+           FROM signalement_status_history
+           WHERE signalement_id=?
+           ORDER BY created_at ASC, id ASC
+           LIMIT ? OFFSET ?""",
+        (sid, per_page, offset),
+    )
+    rows = [dict(r) for r in c.fetchall()]
+    conn.close()
+
+    return jsonify({
+        "signalement_id": sid,
+        "current_status": current_status,
+        "current_status_label": status_label(current_status),
+        "rejection_reason": sig_dict.get("rejection_reason"),
+        "is_legacy_without_history": total == 0,
+        "history": [_serialize_history_row(r) for r in rows],
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+    }), 200
+
+
+def _is_valid_resolution_photo_url(url: str, is_production: bool) -> bool:
+    if not url:
+        return True
+    if ".." in url:
+        return False
+    if url.startswith("/api/media/"):
+        return len(url) > len("/api/media/")
+    if url.startswith("https://"):
+        return True
+    if not is_production and url.startswith("http://"):
+        return True
+    return False
+
+
+@app.route("/api/signalements/<sid>/status", methods=["PATCH"])
+@require_auth
+def update_signalement_status(sid):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload JSON invalide"}), 400
+
+    requested_status = data.get("status") or data.get("statut")
+    reason = data.get("reason")
+    comment = data.get("comment")
+    raw_res_photo = (data.get("resolution_photo_url") or "").strip()
+    if raw_res_photo and not _is_valid_resolution_photo_url(raw_res_photo, IS_PRODUCTION):
+        return jsonify({"error": "URL de photo de résolution invalide (HTTPS ou /api/media/ requis)"}), 400
+
+    conn = get_db_connection(row_factory=True)
+    c = conn.cursor()
+
+    # Vérification stricte du rôle en base (jamais basée uniquement sur le client ou le JWT)
+    c.execute("SELECT role FROM users WHERE id=?", (request.user_id,))
+    user_row = c.fetchone()
+    user_role = ((user_row["role"] if isinstance(user_row, dict) else user_row[0]) if user_row else "citizen") or "citizen"
+    if user_role not in PRIVILEGED_ROLES:
+        conn.close()
+        return jsonify({"error": "Action réservée aux administrateurs ou modérateurs habilités."}), 403
+
+    c.execute("SELECT * FROM signalements WHERE id=?", (sid,))
+    sig_row = c.fetchone()
+    if not sig_row:
+        conn.close()
+        return jsonify({"error": "Signalement introuvable"}), 404
+
+    sig_dict = dict(sig_row)
+    curr_canonical = normalize_status(sig_dict.get("statut"))
+    ok, err_msg, err_code, new_status, clean_reason, clean_comment = validate_transition(
+        curr_canonical,
+        requested_status,
+        reason=reason,
+        comment=comment,
+    )
+    if not ok:
+        conn.close()
+        return jsonify({"error": err_msg}), err_code
+
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    raw_allowed_curr = raw_db_values_for_status(curr_canonical)
+    placeholders = ",".join(["?"] * len(raw_allowed_curr))
+    history_id = str(uuid.uuid4())
+    resolution_photo_to_save = raw_res_photo if (new_status == "RESOLVED" and raw_res_photo) else sig_dict.get("resolution_photo_url")
+
+    try:
+        # Garde optimiste atomique anti-concurrence : échoue si le statut a changé entre-temps
+        c.execute(
+            f"""UPDATE signalements
+                SET statut=?, updated_at=?, rejection_reason=?, resolution_photo_url=?
+                WHERE id=? AND statut IN ({placeholders})""",
+            [new_status, now_iso, clean_reason, resolution_photo_to_save, sid] + raw_allowed_curr,
+        )
+        if c.rowcount == 0:
+            conn.rollback()
+            conn.close()
+            return jsonify({"error": "Conflit de mise à jour : le statut du signalement a déjà changé."}), 409
+
+        c.execute(
+            """INSERT INTO signalement_status_history
+               (id, signalement_id, previous_status, new_status, comment, reason, changed_by, changed_by_role, created_at)
+               VALUES(?,?,?,?,?,?,?,?,?)""",
+            (
+                history_id,
+                sid,
+                curr_canonical,
+                new_status,
+                clean_comment,
+                clean_reason,
+                request.user_id,
+                "service",
+                now_iso,
+            ),
+        )
+        _record_audit_log(
+            c,
+            actor_id=request.user_id,
+            actor_role=user_role,
+            action="STATUS_REJECT" if new_status == "REJECTED" else "STATUS_CHANGE",
+            resource_type="signalement",
+            resource_id=sid,
+            details={
+                "from": curr_canonical,
+                "to": new_status,
+                **({"reason": clean_reason} if clean_reason else {}),
+            },
+            now_iso=now_iso,
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        conn.close()
+        return jsonify({"error": "Erreur lors de la mise à jour du statut"}), 500
+
+    c.execute("SELECT * FROM signalements WHERE id=?", (sid,))
+    updated_row = c.fetchone()
+    conn.close()
+
+    history_entry = _serialize_history_row({
+        "id": history_id,
+        "signalement_id": sid,
+        "previous_status": curr_canonical,
+        "new_status": new_status,
+        "comment": clean_comment,
+        "reason": clean_reason,
+        "changed_by_role": "service",
+        "created_at": now_iso,
+    })
+
+    return jsonify({
+        "message": f"Statut mis à jour vers '{status_label(new_status)}'",
+        "signalement": _serialize_signalement_row(dict(updated_row)),
+        "history_entry": history_entry,
+    }), 200
 
 
 @app.route("/api/signalements/<sid>", methods=["DELETE"])
@@ -848,9 +1299,15 @@ def delete_signalement(sid):
         return jsonify({"error": "Action non autorisée : seul le créateur de ce signalement peut le supprimer."}), 403
 
     media_names = _extract_media_filenames(row_dict)
-    c.execute("DELETE FROM signalement_reactions WHERE signalement_id=?", (sid,))
-    c.execute("DELETE FROM signalements WHERE id=?", (sid,))
-    conn.commit()
+    try:
+        c.execute("DELETE FROM signalement_status_history WHERE signalement_id=?", (sid,))
+        c.execute("DELETE FROM signalement_reactions WHERE signalement_id=?", (sid,))
+        c.execute("DELETE FROM signalements WHERE id=?", (sid,))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        conn.close()
+        return jsonify({"error": "Erreur lors de la suppression du signalement"}), 500
     conn.close()
 
     for fname in media_names:
@@ -952,6 +1409,436 @@ def react(sid):
 @require_auth
 def protected_test():
     return jsonify({"message": f"Accès autorisé pour {request.username}"}), 200
+
+
+# ==================== ROUTES P2 — ADMINISTRATION & MODÉRATION ====================
+@app.route("/api/admin/stats", methods=["GET"])
+@require_auth
+def admin_stats():
+    conn = get_db_connection(row_factory=True)
+    c = conn.cursor()
+    role = _get_user_role(c, request.user_id)
+    if role not in PRIVILEGED_ROLES:
+        conn.close()
+        return jsonify({"error": "Accès réservé aux modérateurs et administrateurs."}), 403
+
+    c.execute("SELECT COUNT(*) AS cnt FROM signalements")
+    total_row = c.fetchone()
+    total = total_row["cnt"] if isinstance(total_row, dict) else total_row[0]
+
+    c.execute("SELECT statut, COUNT(*) AS cnt FROM signalements GROUP BY statut")
+    by_status = {
+        "RECEIVED": 0,
+        "UNDER_REVIEW": 0,
+        "IN_PROGRESS": 0,
+        "RESOLVED": 0,
+        "REJECTED": 0,
+    }
+    for r in c.fetchall():
+        st_raw = r["statut"] if isinstance(r, dict) else r[0]
+        cnt = r["cnt"] if isinstance(r, dict) else r[1]
+        norm = normalize_status(st_raw)
+        by_status[norm] = by_status.get(norm, 0) + int(cnt)
+
+    c.execute("SELECT urgence, COUNT(*) AS cnt FROM signalements GROUP BY urgence")
+    by_urgence = {"faible": 0, "moyen": 0, "critique": 0}
+    for r in c.fetchall():
+        urg = (r["urgence"] if isinstance(r, dict) else r[0]) or "faible"
+        cnt = r["cnt"] if isinstance(r, dict) else r[1]
+        by_urgence[str(urg).lower()] = int(cnt)
+
+    c.execute(
+        "SELECT COUNT(*) AS cnt FROM signalements WHERE urgence=? AND statut NOT IN ('RESOLVED', 'REJECTED')",
+        ("critique",),
+    )
+    urg_row = c.fetchone()
+    urgent_open = urg_row["cnt"] if isinstance(urg_row, dict) else urg_row[0]
+
+    conn.close()
+    return jsonify({
+        "total": int(total),
+        "by_status": by_status,
+        "by_urgence": by_urgence,
+        "urgent_open": int(urgent_open),
+    }), 200
+
+
+@app.route("/api/admin/signalements", methods=["GET"])
+@require_auth
+def admin_list_signalements():
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        per_page = min(100, max(1, int(request.args.get("per_page", 20))))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Paramètres de pagination invalides"}), 400
+    offset = (page - 1) * per_page
+
+    conn = get_db_connection(row_factory=True)
+    c = conn.cursor()
+    role = _get_user_role(c, request.user_id)
+    if role not in PRIVILEGED_ROLES:
+        conn.close()
+        return jsonify({"error": "Accès réservé aux modérateurs et administrateurs."}), 403
+
+    clauses = []
+    params = []
+
+    status_filter = (request.args.get("status") or "").strip()
+    if status_filter:
+        norm = normalize_status(status_filter)
+        raw_vals = raw_db_values_for_status(norm)
+        ph = ",".join(["?"] * len(raw_vals))
+        clauses.append(f"statut IN ({ph})")
+        params.extend(raw_vals)
+
+    type_filter = (request.args.get("type") or "").strip().lower()
+    if type_filter:
+        clauses.append("LOWER(type) = ?")
+        params.append(type_filter)
+
+    urgence_filter = (request.args.get("urgence") or "").strip().lower()
+    if urgence_filter:
+        clauses.append("LOWER(urgence) = ?")
+        params.append(urgence_filter)
+
+    q = (request.args.get("q") or "").strip()
+    if q:
+        like_val = f"%{q.lower()}%"
+        clauses.append("(LOWER(titre) LIKE ? OR LOWER(description) LIKE ?)")
+        params.extend([like_val, like_val])
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    c.execute(f"SELECT COUNT(*) AS cnt FROM signalements {where_sql}", params)
+    cnt_row = c.fetchone()
+    total = cnt_row["cnt"] if isinstance(cnt_row, dict) else cnt_row[0]
+
+    c.execute(
+        f"SELECT * FROM signalements {where_sql} ORDER BY date_creation DESC LIMIT ? OFFSET ?",
+        params + [per_page, offset],
+    )
+    rows = [_serialize_signalement_row(dict(r)) for r in c.fetchall()]
+    conn.close()
+
+    return jsonify({
+        "signalements": rows,
+        "total": int(total),
+        "page": page,
+        "per_page": per_page,
+    }), 200
+
+
+@app.route("/api/admin/users", methods=["GET"])
+@require_auth
+def admin_list_users():
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        per_page = min(100, max(1, int(request.args.get("per_page", 20))))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Paramètres de pagination invalides"}), 400
+    offset = (page - 1) * per_page
+
+    conn = get_db_connection(row_factory=True)
+    c = conn.cursor()
+    role = _get_user_role(c, request.user_id)
+    if role != "admin":
+        conn.close()
+        return jsonify({"error": "Accès réservé aux administrateurs."}), 403
+
+    c.execute("SELECT COUNT(*) AS cnt FROM users")
+    cnt_row = c.fetchone()
+    total = cnt_row["cnt"] if isinstance(cnt_row, dict) else cnt_row[0]
+
+    c.execute(
+        "SELECT id, username, role, created_at FROM users ORDER BY created_at DESC LIMIT ? OFFSET ?",
+        (per_page, offset),
+    )
+    users = []
+    for r in c.fetchall():
+        d = dict(r)
+        if isinstance(d.get("created_at"), datetime.datetime):
+            d["created_at"] = d["created_at"].isoformat()
+        d["role"] = d.get("role") or "citizen"
+        users.append(d)
+    conn.close()
+
+    return jsonify({
+        "users": users,
+        "total": int(total),
+        "page": page,
+        "per_page": per_page,
+    }), 200
+
+
+@app.route("/api/admin/users/<uid>/role", methods=["PATCH"])
+@require_auth
+def admin_update_user_role(uid):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Payload JSON invalide"}), 400
+    new_role = str(data.get("role", "")).strip().lower()
+    if new_role not in {"citizen", "moderator", "admin"}:
+        return jsonify({"error": "Rôle invalide (attendu : citizen, moderator ou admin)"}), 400
+
+    conn = get_db_connection(row_factory=True)
+    c = conn.cursor()
+    actor_role = _get_user_role(c, request.user_id)
+    if actor_role != "admin":
+        conn.close()
+        return jsonify({"error": "Accès réservé aux administrateurs."}), 403
+
+    if uid == request.user_id:
+        conn.close()
+        return jsonify({"error": "Vous ne pouvez pas modifier votre propre rôle."}), 409
+
+    c.execute("SELECT id, username, role FROM users WHERE id=?", (uid,))
+    target = c.fetchone()
+    if not target:
+        conn.close()
+        return jsonify({"error": "Utilisateur introuvable"}), 404
+
+    old_role = (target["role"] if isinstance(target, dict) else target[2]) or "citizen"
+    if old_role == new_role:
+        conn.close()
+        return jsonify({"error": f"L'utilisateur possède déjà le rôle '{new_role}'."}), 409
+
+    if old_role == "admin" and new_role != "admin":
+        c.execute("SELECT COUNT(*) AS cnt FROM users WHERE role='admin'")
+        adm_cnt_row = c.fetchone()
+        adm_cnt = adm_cnt_row["cnt"] if isinstance(adm_cnt_row, dict) else adm_cnt_row[0]
+        if int(adm_cnt) <= 1:
+            conn.close()
+            return jsonify({"error": "Impossible de rétrograder le dernier administrateur actif."}), 409
+
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    try:
+        c.execute("UPDATE users SET role=? WHERE id=? AND role=?", (new_role, uid, old_role))
+        if c.rowcount == 0:
+            conn.rollback()
+            conn.close()
+            return jsonify({"error": "Conflit de mise à jour du rôle."}), 409
+        _record_audit_log(
+            c,
+            actor_id=request.user_id,
+            actor_role=actor_role,
+            action="ROLE_CHANGE",
+            resource_type="user",
+            resource_id=uid,
+            details={"old_role": old_role, "new_role": new_role},
+            now_iso=now_iso,
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        conn.close()
+        return jsonify({"error": "Erreur lors de la mise à jour du rôle"}), 500
+    conn.close()
+
+    return jsonify({
+        "message": f"Rôle mis à jour vers '{new_role}'",
+        "user": {"id": uid, "username": target["username"] if isinstance(target, dict) else target[1], "role": new_role},
+    }), 200
+
+
+@app.route("/api/admin/audit-logs", methods=["GET"])
+@require_auth
+def admin_list_audit_logs():
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        per_page = min(100, max(1, int(request.args.get("per_page", 50))))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Paramètres de pagination invalides"}), 400
+    offset = (page - 1) * per_page
+
+    conn = get_db_connection(row_factory=True)
+    c = conn.cursor()
+    role = _get_user_role(c, request.user_id)
+    if role != "admin":
+        conn.close()
+        return jsonify({"error": "Accès réservé aux administrateurs."}), 403
+
+    c.execute("SELECT COUNT(*) AS cnt FROM audit_logs")
+    cnt_row = c.fetchone()
+    total = cnt_row["cnt"] if isinstance(cnt_row, dict) else cnt_row[0]
+
+    c.execute(
+        """SELECT id, actor_id, actor_role, action, resource_type, resource_id, details, outcome, created_at
+           FROM audit_logs
+           ORDER BY created_at DESC, id DESC
+           LIMIT ? OFFSET ?""",
+        (per_page, offset),
+    )
+    logs = []
+    for r in c.fetchall():
+        d = dict(r)
+        if isinstance(d.get("created_at"), datetime.datetime):
+            d["created_at"] = d["created_at"].isoformat()
+        if isinstance(d.get("details"), str):
+            try:
+                d["details"] = json.loads(d["details"])
+            except Exception:
+                pass
+        logs.append(d)
+    conn.close()
+
+    return jsonify({
+        "logs": logs,
+        "total": int(total),
+        "page": page,
+        "per_page": per_page,
+    }), 200
+
+
+# ==================== ROUTES P3 — NOTIFICATIONS & EXPORT CSV ====================
+@app.route("/api/notifications", methods=["GET"])
+@require_auth
+def get_user_notifications():
+    """Notifie à la demande l'utilisateur connecté des changements de statut sur ses dossiers."""
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+        per_page = min(50, max(1, int(request.args.get("per_page", 20))))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Paramètres de pagination invalides"}), 400
+    offset = (page - 1) * per_page
+
+    conn = get_db_connection(row_factory=True)
+    c = conn.cursor()
+    c.execute(
+        """SELECT h.id, h.signalement_id, s.titre AS signalement_titre,
+                  h.previous_status, h.new_status, h.comment, h.reason, h.created_at
+           FROM signalement_status_history h
+           JOIN signalements s ON s.id = h.signalement_id
+           WHERE s.user_id = ? AND h.previous_status IS NOT NULL
+           ORDER BY h.created_at DESC, h.id DESC
+           LIMIT ? OFFSET ?""",
+        (request.user_id, per_page, offset),
+    )
+    rows = []
+    for r in c.fetchall():
+        d = dict(r)
+        if isinstance(d.get("created_at"), datetime.datetime):
+            d["created_at"] = d["created_at"].isoformat()
+        d["previous_status_label"] = status_label(d.get("previous_status"))
+        d["new_status_label"] = status_label(d.get("new_status"))
+        rows.append(d)
+    conn.close()
+
+    return jsonify({"notifications": rows, "page": page, "per_page": per_page}), 200
+
+
+def _csv_safe(val) -> str:
+    s = "" if val is None else str(val)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
+@app.route("/api/admin/signalements/export", methods=["GET"])
+@require_auth
+def admin_export_signalements_csv():
+    conn = get_db_connection(row_factory=True)
+    c = conn.cursor()
+    role = _get_user_role(c, request.user_id)
+    if role != "admin":
+        conn.close()
+        return jsonify({"error": "Export CSV réservé aux administrateurs."}), 403
+
+    clauses = []
+    params = []
+
+    status_filter = (request.args.get("status") or "").strip()
+    if status_filter:
+        norm = normalize_status(status_filter)
+        raw_vals = raw_db_values_for_status(norm)
+        ph = ",".join(["?"] * len(raw_vals))
+        clauses.append(f"statut IN ({ph})")
+        params.extend(raw_vals)
+
+    type_filter = (request.args.get("type") or "").strip().lower()
+    if type_filter:
+        clauses.append("LOWER(type) = ?")
+        params.append(type_filter)
+
+    urgence_filter = (request.args.get("urgence") or "").strip().lower()
+    if urgence_filter:
+        clauses.append("LOWER(urgence) = ?")
+        params.append(urgence_filter)
+
+    q = (request.args.get("q") or "").strip()
+    if q:
+        like_val = f"%{q.lower()}%"
+        clauses.append("(LOWER(titre) LIKE ? OR LOWER(description) LIKE ?)")
+        params.extend([like_val, like_val])
+
+    export_limit = 2000
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    c.execute(
+        f"""SELECT id, type, titre, statut, urgence, service_competent, latitude, longitude,
+                   date_creation, updated_at, rejection_reason
+            FROM signalements {where_sql}
+            ORDER BY date_creation DESC
+            LIMIT ?""",
+        params + [export_limit + 1],
+    )
+    rows = [dict(r) for r in c.fetchall()]
+    is_truncated = len(rows) > export_limit
+    if is_truncated:
+        rows = rows[:export_limit]
+
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    try:
+        _record_audit_log(
+            c,
+            actor_id=request.user_id,
+            actor_role=role,
+            action="CSV_EXPORT",
+            resource_type="signalement",
+            resource_id="bulk",
+            details={
+                "count": len(rows),
+                "status": status_filter or "all",
+                "truncated": is_truncated,
+            },
+            now_iso=now_iso,
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        conn.close()
+        return jsonify({"error": "Échec de la journalisation d'audit : export annulé."}), 500
+    conn.close()
+
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    writer = csv.writer(buf)
+    writer.writerow([
+        "id", "type", "titre", "statut", "urgence", "service_competent",
+        "latitude", "longitude", "date_creation", "updated_at", "rejection_reason",
+    ])
+    for r in rows:
+        writer.writerow([
+            _csv_safe(r.get("id")),
+            _csv_safe(r.get("type")),
+            _csv_safe(r.get("titre")),
+            _csv_safe(normalize_status(r.get("statut"))),
+            _csv_safe(r.get("urgence")),
+            _csv_safe(r.get("service_competent")),
+            _csv_safe(r.get("latitude")),
+            _csv_safe(r.get("longitude")),
+            _csv_safe(r.get("date_creation").isoformat() if isinstance(r.get("date_creation"), datetime.datetime) else r.get("date_creation")),
+            _csv_safe(r.get("updated_at").isoformat() if isinstance(r.get("updated_at"), datetime.datetime) else r.get("updated_at")),
+            _csv_safe(r.get("rejection_reason")),
+        ])
+
+    return Response(
+        buf.getvalue(),
+        status=200,
+        mimetype="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="signalements_export.csv"',
+            "X-Export-Truncated": "true" if is_truncated else "false",
+            "X-Export-Limit": str(export_limit),
+        },
+    )
 
 
 # Initialisation non bloquante au chargement (compatible Gunicorn + démarrage Render)

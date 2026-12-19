@@ -139,7 +139,15 @@ class B8OfflineQueue {
               .timeout(const Duration(seconds: 10));
 
           if (response.statusCode == 201 || response.statusCode == 200) {
-            await B2SqliteDb.markSynced(sid);
+            String? serverStatus;
+            try {
+              final respJson = jsonDecode(response.body) as Map<String, dynamic>;
+              final sigObj = respJson['signalement'];
+              if (sigObj is Map<String, dynamic> && sigObj['statut'] != null) {
+                serverStatus = sigObj['statut'].toString();
+              }
+            } catch (_) {}
+            await B2SqliteDb.markSynced(sid, serverStatus: serverStatus);
             synced++;
           } else {
             String errMsg = 'HTTP ${response.statusCode}';

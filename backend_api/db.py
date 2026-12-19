@@ -85,6 +85,10 @@ class CompatCursor:
     def close(self):
         self._cur.close()
 
+    @property
+    def rowcount(self) -> int:
+        return self._cur.rowcount
+
 
 class CompatConnection:
     """Connexion unifiée SQLite / PostgreSQL."""

@@ -16,6 +16,10 @@ class Signalement {
   final double longitude;
   final String statut;
   final String dateCreation;
+  final String? updatedAt;
+  final String? rejectionReason;
+  final String? resolutionPhotoUrl;
+  final bool isSynced;
   final String userId; // ID du créateur du signalement
   // A4 — Niveau d'urgence (Faible, Moyen, Critique)
   final String urgence;
@@ -36,8 +40,12 @@ class Signalement {
     this.photos = const [],
     required this.latitude,
     required this.longitude,
-    this.statut = 'ouvert',
+    this.statut = 'RECEIVED',
     required this.dateCreation,
+    this.updatedAt,
+    this.rejectionReason,
+    this.resolutionPhotoUrl,
+    this.isSynced = true,
     required this.userId,
     this.urgence = 'faible',
     this.serviceCompetent = 'Mairie',
@@ -46,6 +54,12 @@ class Signalement {
     this.reactionsInsister = 0,
     this.userReaction,
   });
+
+  /// Indique si ce signalement est encore uniquement local (file hors-ligne B8)
+  bool get isPendingOffline {
+    final lower = statut.toLowerCase();
+    return !isSynced || lower == 'en_attente' || lower == 'pending_offline';
+  }
 
   /// Retourne toutes les photos disponibles (soit la liste photos, soit photoUrl)
   List<String> get allPhotos {
@@ -71,8 +85,14 @@ class Signalement {
       photos: parsedPhotos,
       latitude: (json['latitude'] as num?)?.toDouble() ?? 7.32765, // Défaut : Ngaoundéré
       longitude: (json['longitude'] as num?)?.toDouble() ?? 13.58472, // Défaut : Ngaoundéré
-      statut: json['statut']?.toString() ?? 'ouvert',
+      statut: json['statut']?.toString() ?? 'RECEIVED',
       dateCreation: json['date_creation']?.toString() ?? '',
+      updatedAt: json['updated_at']?.toString(),
+      rejectionReason: json['rejection_reason']?.toString(),
+      resolutionPhotoUrl: json['resolution_photo_url']?.toString(),
+      isSynced: json['is_synced'] == null
+          ? (json['statut']?.toString().toLowerCase() != 'en_attente')
+          : (json['is_synced'] == true || json['is_synced'] == 1),
       userId: json['user_id']?.toString() ?? '',
       urgence: json['urgence']?.toString() ?? 'faible',
       serviceCompetent: json['service_competent']?.toString() ?? 'Mairie',
@@ -94,6 +114,10 @@ class Signalement {
     'longitude': longitude,
     'statut': statut,
     'date_creation': dateCreation,
+    'updated_at': updatedAt,
+    'rejection_reason': rejectionReason,
+    'resolution_photo_url': resolutionPhotoUrl,
+    'is_synced': isSynced ? 1 : 0,
     'user_id': userId,
     'urgence': urgence,
     'service_competent': serviceCompetent,
@@ -104,6 +128,11 @@ class Signalement {
   };
 
   Signalement copyWith({
+    String? statut,
+    String? updatedAt,
+    String? rejectionReason,
+    String? resolutionPhotoUrl,
+    bool? isSynced,
     int? reactionsJaime,
     int? reactionsNaimePas,
     int? reactionsInsister,
@@ -119,8 +148,12 @@ class Signalement {
       photos: photos,
       latitude: latitude,
       longitude: longitude,
-      statut: statut,
+      statut: statut ?? this.statut,
       dateCreation: dateCreation,
+      updatedAt: updatedAt ?? this.updatedAt,
+      rejectionReason: rejectionReason ?? this.rejectionReason,
+      resolutionPhotoUrl: resolutionPhotoUrl ?? this.resolutionPhotoUrl,
+      isSynced: isSynced ?? this.isSynced,
       userId: userId,
       urgence: urgence,
       serviceCompetent: serviceCompetent,

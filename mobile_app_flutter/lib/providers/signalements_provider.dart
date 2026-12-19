@@ -6,6 +6,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../models/signalement.dart';
+import '../models/signalement_lifecycle.dart';
 import '../config/api_config.dart';
 import '../core_20_sur_20/b2_sqlite_db.dart';
 import '../services/secure_http/secure_http.dart';
@@ -22,6 +23,13 @@ class SignalementsProvider extends ChangeNotifier {
   int _total = 0;
   String? _errorMessage;
 
+  // P3.1 — Filtres & tri côté serveur
+  String _typeFilter = 'tous';
+  String _statusFilter = '';
+  String _urgenceFilter = '';
+  String _sortBy = 'recent';
+  bool _mineOnly = false;
+
   List<Signalement> get items => List.unmodifiable(_items);
   bool get isLoading => _isLoading;
   bool get isLoadingMore => _isLoadingMore;
@@ -30,6 +38,41 @@ class SignalementsProvider extends ChangeNotifier {
   int get currentPage => _currentPage;
   int get total => _total;
   String? get errorMessage => _errorMessage;
+  String get typeFilter => _typeFilter;
+  String get statusFilter => _statusFilter;
+  String get urgenceFilter => _urgenceFilter;
+  String get sortBy => _sortBy;
+  bool get mineOnly => _mineOnly;
+
+  Uri _buildListUri(int page) {
+    final params = <String, String>{
+      'page': '$page',
+      'per_page': '$pageSize',
+      'sort': _sortBy,
+      if (_typeFilter != 'tous' && _typeFilter.isNotEmpty) 'type': _typeFilter,
+      if (_statusFilter.isNotEmpty) 'status': _statusFilter,
+      if (_urgenceFilter.isNotEmpty) 'urgence': _urgenceFilter,
+      if (_mineOnly) 'mine': '1',
+    };
+    return Uri.parse('${ApiConfig.baseUrl}/api/signalements')
+        .replace(queryParameters: params);
+  }
+
+  Future<void> applyFilters({
+    String? type,
+    String? status,
+    String? urgence,
+    String? sort,
+    bool? mineOnly,
+    String? token,
+  }) async {
+    if (type != null) _typeFilter = type;
+    if (status != null) _statusFilter = status;
+    if (urgence != null) _urgenceFilter = urgence;
+    if (sort != null) _sortBy = sort;
+    if (mineOnly != null) _mineOnly = mineOnly;
+    await fetchSignalements(token: token);
+  }
 
   /// Chargement initial (page 1, taille 10) ou Pull-to-Refresh
   Future<void> fetchSignalements({String? token}) async {
@@ -47,7 +90,7 @@ class SignalementsProvider extends ChangeNotifier {
         headers['Authorization'] = 'Bearer $token';
       }
 
-      final uri = Uri.parse('${ApiConfig.baseUrl}/api/signalements?page=1&per_page=$pageSize');
+      final uri = _buildListUri(1);
       final response = await SecureHttp.client.get(uri, headers: headers).timeout(const Duration(seconds: 18));
 
       if (response.statusCode == 200) {
@@ -110,7 +153,7 @@ class SignalementsProvider extends ChangeNotifier {
         headers['Authorization'] = 'Bearer $token';
       }
 
-      final uri = Uri.parse('${ApiConfig.baseUrl}/api/signalements?page=$nextPage&per_page=$pageSize');
+      final uri = _buildListUri(nextPage);
       final response = await SecureHttp.client.get(uri, headers: headers).timeout(const Duration(seconds: 18));
 
       if (response.statusCode == 200) {
@@ -209,6 +252,86 @@ class SignalementsProvider extends ChangeNotifier {
       }
     } catch (_) {
       // Ignorer si hors-ligne
+    }
+  }
+
+  /// Rafraîchissement ciblé d'un signalement (sans recharger toute la liste)
+  Future<Signalement?> fetchSignalementDetail(String id, {String? token}) async {
+    try {
+      final headers = <String, String>{'Accept': 'application/json'};
+      if (token != null && token.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $token';
+      }
+      final uri = Uri.parse('${ApiConfig.baseUrl}/api/signalements/$id');
+      final response =
+          await SecureHttp.client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final updated = Signalement.fromJson(data);
+        final idx = _items.indexWhere((s) => s.id == id);
+        if (idx != -1) {
+          _items[idx] = updated;
+        } else {
+          _items.insert(0, updated);
+        }
+        notifyListeners();
+        await B2SqliteDb.cacheServerSignalements([updated]);
+        return updated;
+      }
+    } catch (_) {
+      // Conserver la version locale si hors-ligne
+    }
+    return null;
+  }
+
+  /// Chargement à la demande de l'historique d'un signalement (P1 — zéro N+1 / zéro polling)
+  Future<SignalementHistoryResponse> fetchSignalementHistory(
+    String id, {
+    String? token,
+    String fallbackStatus = SignalementLifecycle.received,
+  }) async {
+    try {
+      final headers = <String, String>{'Accept': 'application/json'};
+      if (token != null && token.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $token';
+      }
+      final uri = Uri.parse('${ApiConfig.baseUrl}/api/signalements/$id/history');
+      final response =
+          await SecureHttp.client.get(uri, headers: headers).timeout(const Duration(seconds: 15));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final List rawList = data['history'] is List ? data['history'] as List : [];
+        final entries = rawList
+            .map((e) => SignalementStatusHistoryEntry.fromJson(e as Map<String, dynamic>))
+            .toList();
+        return SignalementHistoryResponse(
+          history: entries,
+          currentStatus: SignalementLifecycle.normalize(data['current_status']?.toString()),
+          rejectionReason: data['rejection_reason']?.toString(),
+          isLegacyWithoutHistory: data['is_legacy_without_history'] == true,
+          total: (data['total'] as num?)?.toInt() ?? entries.length,
+        );
+      }
+      if (response.statusCode == 404) {
+        return SignalementHistoryResponse(
+          history: const [],
+          currentStatus: fallbackStatus,
+          errorMessage: 'Signalement introuvable sur le serveur.',
+          isNotFound: true,
+        );
+      }
+      return SignalementHistoryResponse(
+        history: const [],
+        currentStatus: fallbackStatus,
+        errorMessage: 'Impossible de charger l\'historique (HTTP ${response.statusCode}).',
+      );
+    } catch (_) {
+      return SignalementHistoryResponse(
+        history: const [],
+        currentStatus: fallbackStatus,
+        errorMessage: 'Mode hors ligne : historique temporairement indisponible.',
+        isOffline: true,
+      );
     }
   }
 }

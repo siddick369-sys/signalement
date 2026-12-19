@@ -1,25 +1,26 @@
 // =============================================================
-//  Application de Signalement Urbain — RSI 2
-//  Point d'entrée principal
+//  SIGNALEMENT URBAIN — Point d'entrée principal
 // =============================================================
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import 'microservices_rsi2_client/Nguetche/auth_session_provider.dart';
-import 'microservices_rsi2_client/Maryam/visitor_guard.dart';
-import 'microservices_rsi2_client/Siddick/login_screen.dart';
-import 'microservices_rsi2_client/Siddick/register_screen.dart';
-import 'providers/signalements_provider.dart';
-import 'widgets/app_drawer.dart';
-import 'widgets/app_svg_icons.dart';
+import 'config/api_config.dart';
 import 'core_20_sur_20/b1_create_form.dart';
 import 'core_20_sur_20/b3_b6_paginated_list.dart';
 import 'core_20_sur_20/b7_osm_map.dart';
 import 'core_20_sur_20/b8_offline_queue.dart';
 import 'core_20_sur_20/b8_offline_queue_page.dart';
-import 'config/api_config.dart';
+import 'microservices_rsi2_client/Maryam/visitor_guard.dart';
+import 'microservices_rsi2_client/Nguetche/auth_session_provider.dart';
+import 'microservices_rsi2_client/Siddick/login_screen.dart';
+import 'microservices_rsi2_client/Siddick/register_screen.dart';
+import 'providers/signalements_provider.dart';
+import 'screens/notifications_screen.dart';
+import 'screens/profile_screen.dart';
 import 'services/connectivity_service.dart';
 import 'services/secure_http/secure_http.dart';
+import 'theme/app_theme.dart';
+import 'widgets/app_drawer.dart';
 import 'widgets/connectivity_info_dialog.dart';
 
 Future<void> main() async {
@@ -43,17 +44,17 @@ class SignalementApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Signalement Urbain — RSI 2',
+      title: 'Signalement Urbain',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF1976D2)),
-        useMaterial3: true,
-      ),
+      theme: AppTheme.light,
+      darkTheme: AppTheme.dark,
+      themeMode: ThemeMode.system,
       routes: {
         '/create': (context) => const B1CreateForm(),
         '/login': (context) => const LoginScreen(),
         '/register': (context) => const RegisterScreen(),
         '/offline-queue': (context) => const B8OfflineQueuePage(),
+        '/profile': (context) => const ProfileScreen(),
       },
       home: const MainScaffold(),
     );
@@ -140,15 +141,17 @@ class _MainScaffoldState extends State<MainScaffold> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Signalement Urbain'),
-        backgroundColor: const Color(0xFF1976D2),
-        foregroundColor: Colors.white,
-        leading: Builder(
-          builder: (context) => IconButton(
-            icon: AppSvgIcons.menu(color: Colors.white, size: 24),
-            tooltip: 'Menu de navigation Android',
-            onPressed: () => Scaffold.of(context).openDrawer(),
-          ),
+        title: const Row(
+          children: [
+            Icon(Icons.location_city_rounded, size: 22),
+            SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                'Signalement Urbain',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
         ),
         actions: [
           if (_connectivityStatus != null &&
@@ -163,22 +166,32 @@ class _MainScaffoldState extends State<MainScaffold> {
             ),
           Consumer<AuthSessionProvider>(
             builder: (context, auth, _) {
-              if (auth.isAuthenticated) {
-                return Row(
-                  children: [
-                    Text(auth.username ?? '', style: const TextStyle(color: Colors.white70, fontSize: 13)),
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (auth.isAuthenticated)
                     IconButton(
-                      icon: const Icon(Icons.logout, color: Colors.white),
-                      tooltip: 'Se déconnecter',
-                      onPressed: () => auth.logout(context),
+                      icon: const Icon(Icons.notifications_outlined),
+                      tooltip: 'Mes notifications',
+                      onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => const NotificationsScreen()),
+                      ),
                     ),
-                  ],
-                );
-              }
-              return IconButton(
-                icon: const Icon(Icons.login, color: Colors.white),
-                tooltip: 'Se connecter',
-                onPressed: () => VisitorGuard.navigateToLogin(context),
+                  IconButton(
+                    icon: Icon(
+                      auth.isAuthenticated ? Icons.account_circle_rounded : Icons.login_rounded,
+                    ),
+                    tooltip: auth.isAuthenticated ? 'Mon compte' : 'Se connecter',
+                    onPressed: () {
+                      if (auth.isAuthenticated) {
+                        Navigator.pushNamed(context, '/profile');
+                      } else {
+                        VisitorGuard.navigateToLogin(context);
+                      }
+                    },
+                  ),
+                ],
               );
             },
           ),
@@ -193,8 +206,16 @@ class _MainScaffoldState extends State<MainScaffold> {
         selectedIndex: _currentIndex,
         onDestinationSelected: (i) => setState(() => _currentIndex = i),
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.list), label: 'Liste'),
-          NavigationDestination(icon: Icon(Icons.map), label: 'Carte'),
+          NavigationDestination(
+            icon: Icon(Icons.view_agenda_outlined),
+            selectedIcon: Icon(Icons.view_agenda_rounded),
+            label: 'Liste',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.map_outlined),
+            selectedIcon: Icon(Icons.map_rounded),
+            label: 'Carte',
+          ),
         ],
       ),
       floatingActionButton: Consumer<AuthSessionProvider>(
@@ -207,9 +228,12 @@ class _MainScaffoldState extends State<MainScaffold> {
                 VisitorGuard.navigateToLogin(context);
               }
             },
-            icon: const Icon(Icons.add),
+            icon: const Icon(Icons.add_rounded),
             label: const Text('Créer un signalement'),
-            backgroundColor: auth.isAuthenticated ? const Color(0xFF1976D2) : Colors.grey,
+            backgroundColor: auth.isAuthenticated
+                ? Theme.of(context).colorScheme.primary
+                : Colors.blueGrey,
+            foregroundColor: Colors.white,
           );
         },
       ),
