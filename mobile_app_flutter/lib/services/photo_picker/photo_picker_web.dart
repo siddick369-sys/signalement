@@ -102,4 +102,11 @@ class UniversalPhotoPicker {
       onTimeout: () => null,
     );
   }
+
+  /// Sélectionne une photo de profil sur le Web (parité avec photo_picker_io.dart)
+  static Future<AppPhotoItem?> pickAvatar({bool fromCamera = false}) async {
+    if (fromCamera) return takePhoto();
+    final items = await pickImages();
+    return items.isNotEmpty ? items.first : null;
+  }
 }

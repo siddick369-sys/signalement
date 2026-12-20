@@ -29,6 +29,7 @@ class P3EvolutionTest(unittest.TestCase):
         config.DB_PATH = self._tmp_path
         main_server.app.config["TESTING"] = True
         self.client = main_server.app.test_client()
+        main_server.rate_limiter.reset()
         main_server.init_db()
 
         self.c1 = self._register("p3_cit1", "pass1234")

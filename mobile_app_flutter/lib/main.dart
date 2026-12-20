@@ -15,11 +15,13 @@ import 'microservices_rsi2_client/Nguetche/auth_session_provider.dart';
 import 'microservices_rsi2_client/Siddick/login_screen.dart';
 import 'microservices_rsi2_client/Siddick/register_screen.dart';
 import 'providers/signalements_provider.dart';
+import 'screens/chat/conversations_screen.dart';
 import 'screens/notifications_screen.dart';
 import 'screens/profile_screen.dart';
 import 'services/connectivity_service.dart';
 import 'services/secure_http/secure_http.dart';
 import 'theme/app_theme.dart';
+import 'theme/theme_provider.dart';
 import 'widgets/app_drawer.dart';
 import 'widgets/connectivity_info_dialog.dart';
 
@@ -27,11 +29,14 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await ApiConfig.loadSavedServerIp();
   await SecureHttp.init();
+  final themeProvider = ThemeProvider();
+  await themeProvider.loadSavedTheme();
   runApp(
     MultiProvider(
       providers: [
         ChangeNotifierProvider(create: (_) => AuthSessionProvider()),
         ChangeNotifierProvider(create: (_) => SignalementsProvider()),
+        ChangeNotifierProvider.value(value: themeProvider),
       ],
       child: const SignalementApp(),
     ),
@@ -43,18 +48,20 @@ class SignalementApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final themeMode = context.watch<ThemeProvider>().themeMode;
     return MaterialApp(
       title: 'Signalement Urbain',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light,
       darkTheme: AppTheme.dark,
-      themeMode: ThemeMode.system,
+      themeMode: themeMode,
       routes: {
         '/create': (context) => const B1CreateForm(),
         '/login': (context) => const LoginScreen(),
         '/register': (context) => const RegisterScreen(),
         '/offline-queue': (context) => const B8OfflineQueuePage(),
         '/profile': (context) => const ProfileScreen(),
+        '/chat': (context) => const ConversationsScreen(),
       },
       home: const MainScaffold(),
     );

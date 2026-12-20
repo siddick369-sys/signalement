@@ -37,14 +37,29 @@ class AuthorizedHttpClient {
       Uri.parse('$baseUrl$endpoint'),
       headers: headers,
       body: jsonEncode(body),
-    ).timeout(const Duration(seconds: 8));
+    ).timeout(const Duration(seconds: 20));
+  }
+
+  Future<http.Response> patch(String endpoint, Map<String, dynamic> body) async {
+    return SecureHttp.client.patch(
+      Uri.parse('$baseUrl$endpoint'),
+      headers: headers,
+      body: jsonEncode(body),
+    ).timeout(const Duration(seconds: 20));
+  }
+
+  Future<http.Response> delete(String endpoint) async {
+    return SecureHttp.client.delete(
+      Uri.parse('$baseUrl$endpoint'),
+      headers: headers,
+    ).timeout(const Duration(seconds: 20));
   }
 
   Future<http.Response> get(String endpoint) async {
     return SecureHttp.client.get(
       Uri.parse('$baseUrl$endpoint'),
       headers: headers,
-    ).timeout(const Duration(seconds: 8));
+    ).timeout(const Duration(seconds: 20));
   }
 
   /// Envoi multipart authentifié (ex: téléversement d'images /api/upload)
@@ -57,6 +72,6 @@ class AuthorizedHttpClient {
       req.headers['Authorization'] = 'Bearer $token';
     }
     req.files.addAll(files);
-    return SecureHttp.sendMultipart(req).timeout(const Duration(seconds: 15));
+    return SecureHttp.sendMultipart(req).timeout(const Duration(seconds: 45));
   }
 }

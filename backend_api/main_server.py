@@ -53,6 +53,8 @@ from storage_service import (
     fetch_private_media_bytes,
     upload_media_bytes,
 )
+from security_utils import detect_image_mime, rate_limiter, verify_antibot_token
+from p7_features import check_user_active_status, create_p7_blueprint, init_p7_sqlite
 
 if IS_PRODUCTION and not SECRET_KEY:
     # Garde-fou : ne pas démarrer en production sans secret JWT explicite
@@ -313,6 +315,7 @@ def init_db():
         """)
         c.execute("CREATE INDEX IF NOT EXISTS idx_audit_logs_created_desc ON audit_logs(created_at DESC)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_audit_logs_resource ON audit_logs(resource_type, resource_id)")
+        init_p7_sqlite(conn)
 
     # Données de démonstration STRICTEMENT réservées au mode développement local (jamais en production)
     if SEED_DEMO_DATA and not IS_PRODUCTION:
@@ -428,6 +431,9 @@ def require_auth(f):
             payload = jwt.decode(token, SECRET_KEY, algorithms=["HS256"])
             if is_token_revoked(payload["jti"]):
                 return jsonify({"error": "Token révoqué"}), 401
+            is_active, status_msg = check_user_active_status(payload["sub"])
+            if not is_active:
+                return jsonify({"error": status_msg}), 403
             request.user_id = payload["sub"]
             request.username = payload["username"]
         except jwt.ExpiredSignatureError:
@@ -599,9 +605,18 @@ def index():
 # ==================== ROUTES AUTH ====================
 @app.route("/auth/login", methods=["POST"])
 def login():
-    data = request.get_json(force=True)
-    username = data.get("username", "").strip()
-    password = data.get("password", "")
+    client_ip = request.headers.get("X-Forwarded-For", request.remote_addr or "unknown").split(",")[0].strip()
+    ok, retry = rate_limiter.allow(f"login:{client_ip}", 20, 60)
+    if not ok:
+        return jsonify({"error": "Trop de tentatives de connexion. Réessayez plus tard."}), 429, {"Retry-After": str(retry)}
+
+    data = request.get_json(silent=True) or {}
+    ok_bot, bot_msg = verify_antibot_token(data.get("turnstile_token") or data.get("captcha_token"), client_ip)
+    if not ok_bot:
+        return jsonify({"error": bot_msg}), 403
+
+    username = str(data.get("username", "")).strip()
+    password = str(data.get("password", ""))
     if not username or not password:
         return jsonify({"error": "Identifiant et mot de passe requis"}), 400
     conn = get_db_connection()
@@ -612,6 +627,9 @@ def login():
     if not row or not verify_password(password, row[1]):
         return jsonify({"error": "Identifiant ou mot de passe incorrect"}), 401
     user_id = row[0]
+    is_active, status_msg = check_user_active_status(user_id)
+    if not is_active:
+        return jsonify({"error": status_msg}), 403
     token, jti = generate_token(user_id, username)
     exp_ts = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=JWT_TTL_SECONDS)).isoformat() + "Z"
     return jsonify({
@@ -627,9 +645,18 @@ def login():
 
 @app.route("/auth/register", methods=["POST"])
 def register():
-    data = request.get_json(force=True)
-    username = data.get("username", "").strip()
-    password = data.get("password", "")
+    client_ip = request.headers.get("X-Forwarded-For", request.remote_addr or "unknown").split(",")[0].strip()
+    ok, retry = rate_limiter.allow(f"register:{client_ip}", 10, 60)
+    if not ok:
+        return jsonify({"error": "Trop de tentatives d'inscription. Réessayez plus tard."}), 429, {"Retry-After": str(retry)}
+
+    data = request.get_json(silent=True) or {}
+    ok_bot, bot_msg = verify_antibot_token(data.get("turnstile_token") or data.get("captcha_token"), client_ip)
+    if not ok_bot:
+        return jsonify({"error": bot_msg}), 403
+
+    username = str(data.get("username", "")).strip()
+    password = str(data.get("password", ""))
     if not username or not password:
         return jsonify({"error": "Identifiant et mot de passe requis"}), 400
     if len(username) < 3:
@@ -888,7 +915,12 @@ def serve_media(filename):
 @app.route("/api/upload", methods=["POST"])
 @require_auth
 def upload_files():
+    ok, retry = rate_limiter.allow(f"upload:{request.user_id}", 20, 60)
+    if not ok:
+        return jsonify({"error": "Trop de téléversements, veuillez patienter."}), 429, {"Retry-After": str(retry)}
+
     uploaded_urls = []
+    uploaded_names = []
 
     files = request.files.getlist("photos") or request.files.getlist("file") or request.files.getlist("images")
     if not files and "file" in request.files:
@@ -899,18 +931,34 @@ def upload_files():
             raw_name = os.path.basename(f.filename)
             ext = os.path.splitext(raw_name)[1].lower() or ".jpg"
             if ext not in ALLOWED_IMAGE_EXTENSIONS:
+                for prev in uploaded_names:
+                    delete_media_object(prev)
                 return jsonify({"error": f"Extension non autorisée : {ext}"}), 400
             mime = (f.mimetype or "").lower()
             if mime and mime not in ALLOWED_IMAGE_MIMES:
+                for prev in uploaded_names:
+                    delete_media_object(prev)
                 return jsonify({"error": f"Type MIME non autorisé : {mime}"}), 400
             content = f.read()
             if len(content) > MAX_UPLOAD_BYTES:
+                for prev in uploaded_names:
+                    delete_media_object(prev)
                 return jsonify({"error": "Fichier trop volumineux (max 10 Mo)"}), 400
-            unique_filename = f"{uuid.uuid4().hex}{ext}"
+            # Validation réelle par magic bytes (corrige aussi application/octet-stream -> MIME Supabase valide)
+            detected = detect_image_mime(content)
+            if not detected:
+                for prev in uploaded_names:
+                    delete_media_object(prev)
+                return jsonify({"error": "Fichier image invalide ou corrompu (JPEG, PNG, WebP ou GIF requis)."}), 400
+            real_mime, real_ext = detected
+            unique_filename = f"{uuid.uuid4().hex}{real_ext}"
             try:
-                upload_media_bytes(content, unique_filename, content_type=(mime or "image/jpeg"))
+                upload_media_bytes(content, unique_filename, content_type=real_mime)
             except Exception as exc:
+                for prev in uploaded_names:
+                    delete_media_object(prev)
                 return jsonify({"error": f"Échec stockage image : {exc}"}), 502
+            uploaded_names.append(unique_filename)
             uploaded_urls.append(build_media_url(unique_filename))
 
     if request.is_json:
@@ -925,10 +973,13 @@ def upload_files():
                     raw_bytes = base64.b64decode(encoded)
                     if len(raw_bytes) > MAX_UPLOAD_BYTES:
                         return jsonify({"error": "Image Base64 trop volumineuse (max 10 Mo)"}), 400
-                    ext = ".png" if "png" in header.lower() else ".jpg"
-                    ctype = "image/png" if ext == ".png" else "image/jpeg"
-                    unique_filename = f"{uuid.uuid4().hex}{ext}"
-                    upload_media_bytes(raw_bytes, unique_filename, content_type=ctype)
+                    detected = detect_image_mime(raw_bytes)
+                    if not detected:
+                        return jsonify({"error": "Image Base64 invalide ou corrompue."}), 400
+                    real_mime, real_ext = detected
+                    unique_filename = f"{uuid.uuid4().hex}{real_ext}"
+                    upload_media_bytes(raw_bytes, unique_filename, content_type=real_mime)
+                    uploaded_names.append(unique_filename)
                     uploaded_urls.append(build_media_url(unique_filename))
                 except Exception as e:
                     print(f"Erreur enregistrement image base64: {e}")
@@ -1840,6 +1891,16 @@ def admin_export_signalements_csv():
         },
     )
 
+
+def _get_authoritative_role_by_id(user_id: str) -> str:
+    conn = get_db_connection(row_factory=True)
+    try:
+        return _get_user_role(conn.cursor(), user_id)
+    finally:
+        conn.close()
+
+
+app.register_blueprint(create_p7_blueprint(require_auth, _get_authoritative_role_by_id, build_media_url))
 
 # Initialisation non bloquante au chargement (compatible Gunicorn + démarrage Render)
 try:

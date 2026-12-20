@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:signalement_urbain/main.dart';
 import 'package:signalement_urbain/models/signalement.dart';
 import 'package:signalement_urbain/providers/signalements_provider.dart';
+import 'package:signalement_urbain/theme/theme_provider.dart';
 import 'package:signalement_urbain/microservices_rsi2_client/Nguetche/auth_session_provider.dart';
 import 'package:signalement_urbain/core_20_sur_20/advanced_a2_a4_a5.dart';
 import 'package:signalement_urbain/core_20_sur_20/b2_sqlite_db.dart';
@@ -21,6 +22,7 @@ void main() {
       providers: [
         ChangeNotifierProvider(create: (_) => AuthSessionProvider()),
         ChangeNotifierProvider(create: (_) => SignalementsProvider()),
+        ChangeNotifierProvider(create: (_) => ThemeProvider()),
       ],
       child: const SignalementApp(),
     );

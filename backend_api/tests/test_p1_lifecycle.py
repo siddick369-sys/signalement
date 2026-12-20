@@ -32,6 +32,7 @@ class P1LifecycleBackendTest(unittest.TestCase):
         config.DB_PATH = self._tmp_path
         main_server.app.config["TESTING"] = True
         self.client = main_server.app.test_client()
+        main_server.rate_limiter.reset()
         main_server.init_db()
 
         # Créer un citoyen et un admin via helpers de test (aucun admin par défaut en prod)

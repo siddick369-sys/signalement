@@ -18,20 +18,22 @@ class AppColors {
   static const Color danger = Color(0xFFDC2626);
   static const Color info = Color(0xFF0284C7);
 
-  // Surfaces claires
-  static const Color lightBg = Color(0xFFF4F7FB);
+  // Surfaces claires (palette P7)
+  static const Color lightBg = Color(0xFFF5F7FB);
   static const Color lightSurface = Color(0xFFFFFFFF);
   static const Color lightBorder = Color(0xFFE2E8F0);
   static const Color lightText = Color(0xFF0F172A);
   static const Color lightTextMuted = Color(0xFF64748B);
 
-  // Surfaces sombres
-  static const Color darkBg = Color(0xFF0B1220);
-  static const Color darkSurface = Color(0xFF131D31);
-  static const Color darkSurfaceElevated = Color(0xFF1B2740);
-  static const Color darkBorder = Color(0xFF243350);
+  // Surfaces sombres (palette P7)
+  static const Color darkBg = Color(0xFF101827);
+  static const Color darkSurface = Color(0xFF182438);
+  static const Color darkSurfaceElevated = Color(0xFF223149);
+  static const Color darkBorder = Color(0xFF2C3E5A);
   static const Color darkText = Color(0xFFF1F5F9);
-  static const Color darkTextMuted = Color(0xFF94A3B8);
+  static const Color darkTextMuted = Color(0xFFA7B4C5);
+  static const Color darkPrimary = Color(0xFF64A5FF);
+  static const Color darkTeal = Color(0xFF4DB6AC);
 
   // Couleurs par niveau d'urgence
   static Color urgenceColor(String urgence) {

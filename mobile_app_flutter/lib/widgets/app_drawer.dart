@@ -118,6 +118,15 @@ class AppDrawer extends StatelessWidget {
                     ),
                     const Divider(height: AppSpacing.lg),
                     ListTile(
+                      leading: const Icon(Icons.forum_outlined, color: AppColors.primary),
+                      title: const Text('Messages privés'),
+                      subtitle: const Text('Conversations avec consentement'),
+                      onTap: () {
+                        Navigator.pop(context);
+                        Navigator.pushNamed(context, '/chat');
+                      },
+                    ),
+                    ListTile(
                       leading: const Icon(Icons.sync_rounded),
                       title: const Text('Synchronisation hors ligne'),
                       subtitle: const Text('Signalements en attente'),

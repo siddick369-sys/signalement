@@ -117,6 +117,7 @@ class _OsmMapPageState extends State<OsmMapPage> {
       );
 
       final userPos = LatLng(pos.latitude, pos.longitude);
+      if (!mounted) return;
       setState(() {
         _isLocating = false;
         _userRealTimePosition = userPos;
@@ -125,15 +126,14 @@ class _OsmMapPageState extends State<OsmMapPage> {
 
       _mapController.move(userPos, 15.0);
 
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Position temps réel verrouillée : ${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}'),
-            backgroundColor: Colors.green,
-          ),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Position temps réel verrouillée : ${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}'),
+          backgroundColor: Colors.green,
+        ),
+      );
     } catch (_) {
+      if (!mounted) return;
       // Repli gracieux : recentrer sur Ngaoundéré
       setState(() {
         _isLocating = false;
@@ -141,12 +141,19 @@ class _OsmMapPageState extends State<OsmMapPage> {
         _currentCenter = _centreNgaoundere;
       });
       _mapController.move(_centreNgaoundere, 14.5);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Position verrouillée : Ngaoundéré (7.32765, 13.58472)')),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Position verrouillée : Ngaoundéré (7.32765, 13.58472)')),
+      );
     }
+  }
+
+  bool _hasValidCoords(Signalement sig) {
+    final lat = sig.latitude;
+    final lng = sig.longitude;
+    if (!lat.isFinite || !lng.isFinite) return false;
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false;
+    if (lat == 0 && lng == 0) return false;
+    return true;
   }
 
   Color _getColorForUrgence(String urgence) {
@@ -166,7 +173,8 @@ class _OsmMapPageState extends State<OsmMapPage> {
     final sigProvider = context.watch<SignalementsProvider>();
     final auth = context.watch<AuthSessionProvider>();
 
-    final signalements = sigProvider.items;
+    final theme = Theme.of(context);
+    final signalements = sigProvider.items.where(_hasValidCoords).toList();
     final currentUserId = auth.userId;
 
     // Déterminer s'il existe au moins un signalement créé par le créateur connecté
@@ -310,23 +318,52 @@ class _OsmMapPageState extends State<OsmMapPage> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.95),
-                  borderRadius: BorderRadius.circular(8),
+                  color: theme.colorScheme.surface.withValues(alpha: 0.95),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: theme.colorScheme.outline.withValues(alpha: 0.5)),
                   boxShadow: const [BoxShadow(color: Colors.black12, blurRadius: 4)],
                 ),
                 child: Row(
                   children: [
-                    AppSvgIcons.location(color: const Color(0xFF1976D2), size: 20),
+                    AppSvgIcons.location(color: theme.colorScheme.primary, size: 20),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'Ngaoundéré, Adamaoua (${signalements.length} signalements affichés)',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                        style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold),
                       ),
+                    ),
+                    IconButton(
+                      tooltip: 'Actualiser les signalements',
+                      icon: sigProvider.isLoading
+                          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.refresh, size: 20),
+                      onPressed: sigProvider.isLoading
+                          ? null
+                          : () => sigProvider.fetchSignalements(token: auth.token),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                     ),
                   ],
                 ),
               ),
+              if (sigProvider.errorMessage != null) ...[
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.error.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: theme.colorScheme.error.withValues(alpha: 0.4)),
+                  ),
+                  child: Text(
+                    sigProvider.errorMessage!,
+                    style: TextStyle(fontSize: 11, color: theme.colorScheme.error),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
 
               // Si le créateur a un signalement, bouton raccourci pour se centrer dessus
               if (monDernierSignalement != null) ...[
@@ -425,7 +462,7 @@ class _OsmMapPageState extends State<OsmMapPage> {
             // Description
             Text(
               sig.description,
-              style: const TextStyle(fontSize: 13, color: Colors.black87),
+              style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 10),
 

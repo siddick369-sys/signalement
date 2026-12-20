@@ -46,6 +46,9 @@ class _B1CreateFormState extends State<B1CreateForm> {
   bool _isUploadingImages = false;
   String? _result;
   int? _responseCode;
+  String? _pendingClientSideId;
+  List<String> _uploadedPhotoUrls = [];
+  int _uploadedPhotoCount = 0;
 
   // --- MULTI-PHOTOS (UNIVERSAL PICKER : ANDROID GALERIE & CAMÉRA + WEB EXPLORATEUR) ---
   final List<AppPhotoItem> _selectedPhotos = [];
@@ -69,6 +72,8 @@ class _B1CreateFormState extends State<B1CreateForm> {
       if (picked.isNotEmpty) {
         setState(() {
           _selectedPhotos.addAll(picked);
+          _uploadedPhotoUrls = [];
+          _uploadedPhotoCount = 0;
         });
       }
     } catch (e) {
@@ -83,6 +88,8 @@ class _B1CreateFormState extends State<B1CreateForm> {
       if (photo != null) {
         setState(() {
           _selectedPhotos.add(photo);
+          _uploadedPhotoUrls = [];
+          _uploadedPhotoCount = 0;
         });
       }
     } catch (e) {
@@ -94,6 +101,8 @@ class _B1CreateFormState extends State<B1CreateForm> {
   void _removeSelectedPhoto(int index) {
     setState(() {
       _selectedPhotos.removeAt(index);
+      _uploadedPhotoUrls = [];
+      _uploadedPhotoCount = 0;
     });
   }
 
@@ -193,18 +202,20 @@ class _B1CreateFormState extends State<B1CreateForm> {
     }
   }
 
-  /// SOUMISSION AVEC TÉLÉVERSEMENT DES IMAGES ET ENREGISTREMENT
+  /// SOUMISSION AVEC TÉLÉVERSEMENT FIABLE, ANTI-DOUBLON ET REPRISE SANS ORPHELINS
   Future<void> _submit() async {
+    if (_isSubmitting) return;
     if (!_formKey.currentState!.validate()) return;
     setState(() { _isSubmitting = true; _result = null; });
 
     final auth = context.read<AuthSessionProvider>();
     final client = AuthorizedHttpClient(token: auth.token);
 
-    List<String> finalUploadedPhotoUrls = [];
+    List<String> finalUploadedPhotoUrls = List<String>.from(_uploadedPhotoUrls);
+    bool uploadNetworkFailure = false;
 
-    // 1. TÉLÉVERSEMENT DES FICHIERS VERS LE BACKEND (/api/upload) AUTHENTIFIÉ
-    if (_selectedPhotos.isNotEmpty) {
+    // 1. TÉLÉVERSEMENT DES FICHIERS VERS /api/upload (réutilisation si déjà uploadés lors d'un retry)
+    if (_selectedPhotos.isNotEmpty && _uploadedPhotoCount != _selectedPhotos.length) {
       setState(() => _isUploadingImages = true);
       try {
         final multipartFiles = <http.MultipartFile>[];
@@ -225,18 +236,46 @@ class _B1CreateFormState extends State<B1CreateForm> {
           final Map<String, dynamic> uploadJson = jsonDecode(respStr);
           final List<dynamic> urls = uploadJson['urls'] ?? [];
           finalUploadedPhotoUrls = urls.map((u) => u.toString()).toList();
+          if (finalUploadedPhotoUrls.length != _selectedPhotos.length) {
+            if (!mounted) return;
+            setState(() {
+              _isUploadingImages = false;
+              _isSubmitting = false;
+              _responseCode = 502;
+              _result = 'Échec partiel du téléversement des photos. Veuillez réessayer.';
+            });
+            return;
+          }
+          _uploadedPhotoUrls = List<String>.from(finalUploadedPhotoUrls);
+          _uploadedPhotoCount = _selectedPhotos.length;
+        } else {
+          String errMsg = 'Erreur téléversement (${streamed.statusCode})';
+          try {
+            final parsed = jsonDecode(respStr) as Map<String, dynamic>;
+            if (parsed['error'] != null) errMsg = parsed['error'].toString();
+          } catch (_) {}
+          if (!mounted) return;
+          setState(() {
+            _isUploadingImages = false;
+            _isSubmitting = false;
+            _responseCode = streamed.statusCode;
+            _result = 'Impossible d\'envoyer la photo : $errMsg';
+          });
+          return;
         }
       } catch (e) {
-        debugPrint('Erreur téléversement multipart : $e');
+        debugPrint('Erreur réseau téléversement multipart : $e');
+        uploadNetworkFailure = true;
       }
 
-      // Fallback Base64 si le téléversement multipart n'a pas répondu (ex: mode hors-ligne)
-      if (finalUploadedPhotoUrls.isEmpty) {
-        for (final photo in _selectedPhotos) {
-          finalUploadedPhotoUrls.add('data:image/jpeg;base64,${base64Encode(photo.bytes)}');
-        }
-      }
       if (mounted) setState(() => _isUploadingImages = false);
+    }
+
+    // Fallback offline uniquement en cas d'indisponibilité réseau (jamais sur HTTP 4xx/5xx)
+    if (uploadNetworkFailure && finalUploadedPhotoUrls.isEmpty) {
+      for (final photo in _selectedPhotos) {
+        finalUploadedPhotoUrls.add('data:image/jpeg;base64,${base64Encode(photo.bytes)}');
+      }
     }
 
     // Ajout éventuel de l'URL manuelle saisie
@@ -245,8 +284,8 @@ class _B1CreateFormState extends State<B1CreateForm> {
       finalUploadedPhotoUrls.insert(0, manualUrl);
     }
 
-    // 2. ENVOI DU SIGNALEMENT COMPLET (B1 + B5 JSON)
-    final clientSideId = 'sig-${DateTime.now().microsecondsSinceEpoch}';
+    // 2. ENVOI DU SIGNALEMENT COMPLET (idempotent via _pendingClientSideId)
+    final clientSideId = _pendingClientSideId ??= 'sig-${DateTime.now().microsecondsSinceEpoch}';
     final body = {
       'id': clientSideId,
       'type': _type,
@@ -260,6 +299,9 @@ class _B1CreateFormState extends State<B1CreateForm> {
     };
 
     try {
+      if (uploadNetworkFailure) {
+        throw Exception('Serveur injoignable lors de l\'envoi des photos');
+      }
       final response = await client.post('/api/signalements', body);
       Map<String, dynamic> data = {};
       try {
@@ -273,7 +315,6 @@ class _B1CreateFormState extends State<B1CreateForm> {
         if (response.statusCode == 201 || response.statusCode == 200) {
           _result = 'Signalement créé avec succès ! (${finalUploadedPhotoUrls.length} photo(s) attachée(s))';
 
-          // APPARITION EN TEMPS RÉEL : Ajout instantané dans la liste partagée + cache SQLite
           if (data['signalement'] != null) {
             final created = Signalement.fromJson(data['signalement'] as Map<String, dynamic>);
             context.read<SignalementsProvider>().addCreatedSignalement(created);
@@ -281,6 +322,14 @@ class _B1CreateFormState extends State<B1CreateForm> {
             cached['is_synced'] = 1;
             B2SqliteDb.insert(cached);
           }
+          // Réinitialisation propre pour éviter les doublons
+          _titreCtrl.clear();
+          _descCtrl.clear();
+          _manualUrlCtrl.clear();
+          _selectedPhotos.clear();
+          _uploadedPhotoUrls = [];
+          _uploadedPhotoCount = 0;
+          _pendingClientSideId = null;
         } else {
           // Erreur HTTP 400, 401, 403, 500 -> Ne PAS mettre en file hors-ligne
           _result = 'Erreur ${response.statusCode} : ${data['error'] ?? 'Requête refusée'}';
@@ -298,6 +347,9 @@ class _B1CreateFormState extends State<B1CreateForm> {
       setState(() {
         _isSubmitting = false;
         _responseCode = 0;
+        _pendingClientSideId = null;
+        _uploadedPhotoUrls = [];
+        _uploadedPhotoCount = 0;
         _result =
             'Mode hors-ligne (B8) : serveur injoignable. Signalement sauvegardé dans la file d\'attente SQLite locale et prêt pour synchronisation.';
       });

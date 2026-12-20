@@ -13,10 +13,12 @@ import '../microservices_rsi2_client/Nguetche/auth_session_provider.dart';
 import '../models/signalement.dart';
 import '../models/signalement_lifecycle.dart';
 import '../providers/signalements_provider.dart';
+import '../services/p7_api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_photo_gallery.dart';
 import '../widgets/signalement_timeline.dart';
 import '../widgets/ui_components.dart';
+import 'report_user_dialog.dart';
 
 class SignalementDetailScreen extends StatefulWidget {
   const SignalementDetailScreen({super.key, required this.signalementId});
@@ -363,6 +365,39 @@ class _SignalementDetailScreenState extends State<SignalementDetailScreen> {
                     ),
                     icon: const Icon(Icons.delete_outline, size: 18),
                     label: const Text('Supprimer ce signalement'),
+                  ),
+                ] else if (auth.isAuthenticated && item.userId.isNotEmpty) ...[
+                  const SizedBox(height: AppSpacing.lg),
+                  Wrap(
+                    spacing: AppSpacing.sm,
+                    runSpacing: AppSpacing.sm,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          try {
+                            await P7ApiService(token: auth.token).requestConversation(
+                              item.userId,
+                              signalementId: item.id,
+                            );
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Demande de conversation envoyée à l\'auteur.')),
+                            );
+                          } catch (e) {
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+                          }
+                        },
+                        icon: const Icon(Icons.forum_outlined, size: 18),
+                        label: const Text('Contacter l\'auteur'),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => showReportUserDialog(context, item.userId, 'cet utilisateur'),
+                        style: TextButton.styleFrom(foregroundColor: AppColors.danger),
+                        icon: const Icon(Icons.flag_outlined, size: 18),
+                        label: const Text('Signaler l\'auteur'),
+                      ),
+                    ],
                   ),
                 ],
                 const SizedBox(height: AppSpacing.lg),
